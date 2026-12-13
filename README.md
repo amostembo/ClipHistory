@@ -14,6 +14,12 @@ Sounds can be turned off in the window. The same window can pause capture, clear
 
 History is stored in `%APPDATA%\ClipHistory`.
 
+## Install
+
+Download `ClipHistory-Setup-1.0.0.exe` from the [releases](https://github.com/amostembo/ClipHistory/releases) page. The setup wizard asks who to install for, then offers a folder that is already filled in: `C:\Program Files\ClipHistory` for everyone on the PC, or `%LOCALAPPDATA%\Programs\ClipHistory` for just you. A Start menu shortcut is created. A desktop icon is optional and left off unless you check it. Uninstall from Settings, Apps.
+
+Windows Smart App Control blocks this download on a PC where it is turned on, including a new Windows Sandbox. The dialog has no “Run anyway” because the file is not signed by a publisher Microsoft already trusts. An installer does not change that. On the sandbox, which is thrown away when you close it, you can turn Smart App Control off under Windows Security, App & browser control, then run the setup. Leave Smart App Control on for your everyday PC.
+
 ## Run from source
 
 ```powershell

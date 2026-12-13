@@ -43,4 +43,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=['cliphistory/assets/cliphistory.ico'],
+    version='version_info.txt',
 )
