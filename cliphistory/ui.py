@@ -6,7 +6,7 @@ from pathlib import Path
 import tkinter as tk
 
 import customtkinter as ctk
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw
 
 from cliphistory.design import (
     ACCENT,
@@ -22,7 +22,6 @@ from cliphistory.design import (
     brand,
     circle_button,
     clip_subtitle,
-    glyph_image,
     icon,
     mount_clip_row,
     preview_line,
@@ -208,6 +207,10 @@ class HistoryPopup:
         self._selected = 0
         self._shown = False
         self._placed = False
+        self._settings_open = False
+        self._slide_x = 0.0
+        self._slide_target = 0.0
+        self._slide_job = None
         self._build(sounds_enabled, startup_enabled)
 
     def _build(self, sounds_enabled: bool, startup_enabled: bool) -> None:
@@ -217,10 +220,28 @@ class HistoryPopup:
         self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
         self.root.minsize(400, 420)
         self.root.grid_columnconfigure(0, weight=1)
-        self.root.grid_rowconfigure(2, weight=1)
+        self.root.grid_rowconfigure(0, weight=1)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
 
-        header = ctk.CTkFrame(self.root, fg_color=PANEL)
+        self.stage = tk.Canvas(self.root, highlightthickness=0, bd=0, bg=PANEL)
+        self.stage.grid(row=0, column=0, sticky="nsew")
+        self.stage.bind("<Configure>", self._on_stage_configure)
+        self.list_page = ctk.CTkFrame(self.stage, fg_color=PANEL, corner_radius=0)
+        self.settings_page = ctk.CTkFrame(self.stage, fg_color=PANEL, corner_radius=0)
+        self._list_id = self.stage.create_window(0, 0, window=self.list_page, anchor="nw")
+        self._settings_id = self.stage.create_window(0, 0, window=self.settings_page, anchor="nw")
+        self._build_list_page()
+        self._build_settings_page(sounds_enabled, startup_enabled)
+        self.root.bind("<Configure>", self._on_configure)
+        self.root.after(30, self._place_pages)
+        self.root.withdraw()
+
+    def _build_list_page(self) -> None:
+        page = self.list_page
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(2, weight=1)
+
+        header = ctk.CTkFrame(page, fg_color=PANEL)
         header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 0))
         header.grid_columnconfigure(1, weight=1)
         brand(header, size=18).grid(row=0, column=0, sticky="w")
@@ -233,11 +254,10 @@ class HistoryPopup:
         )
         self.paused_mark.grid(row=0, column=1, sticky="w", padx=(10, 0))
         self.paused_mark.grid_remove()
-        self.more = circle_button(header, "more", self._open_menu, size=28, glyph=16)
-        self.more.grid(row=0, column=2, sticky="e")
-        self._build_menu()
+        self.settings_button = circle_button(header, "settings", self._open_settings, size=28, glyph=16, tip="Settings")
+        self.settings_button.grid(row=0, column=2, sticky="e")
 
-        pill = ctk.CTkFrame(self.root, fg_color=SEARCH, corner_radius=18, height=36)
+        pill = ctk.CTkFrame(page, fg_color=SEARCH, corner_radius=18, height=36)
         pill.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 8))
         pill.grid_propagate(False)
         pill.grid_columnconfigure(1, weight=1)
@@ -278,7 +298,7 @@ class HistoryPopup:
             self.search.bind(key, self._on_key)
             self.root.bind(key, self._on_key)
 
-        body = ctk.CTkFrame(self.root, fg_color=PANEL)
+        body = ctk.CTkFrame(page, fg_color=PANEL)
         body.grid(row=2, column=0, sticky="nsew", padx=8, pady=0)
         body.grid_columnconfigure(0, weight=1)
         body.grid_rowconfigure(0, weight=1)
@@ -294,48 +314,8 @@ class HistoryPopup:
         )
         self.scroll.grid(row=0, column=0, sticky="nsew")
 
-        settings = ctk.CTkFrame(self.root, fg_color=SURFACE, corner_radius=12)
-        settings.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 0))
-        settings.grid_columnconfigure(0, weight=1)
-        settings.grid_columnconfigure(1, weight=1)
-        self.startup_switch = self._setting(settings, 0, "Start when Windows starts", self._toggle_startup)
-        self.sounds_switch = self._setting(settings, 1, "Sounds", self._toggle_sounds)
-        if startup_enabled:
-            self.startup_switch.select()
-        if sounds_enabled:
-            self.sounds_switch.select()
-        shortcut = ctk.CTkFrame(settings, fg_color="transparent")
-        shortcut.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 2))
-        ctk.CTkLabel(
-            shortcut,
-            text="Shortcut",
-            anchor="w",
-            text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-        ).pack(side="left")
-        self.shortcut_button = ctk.CTkButton(
-            shortcut,
-            text="Ctrl+Shift+V",
-            width=128,
-            height=28,
-            corner_radius=14,
-            fg_color=SEARCH,
-            hover_color=HOVER,
-            text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            command=self._arm_shortcut,
-        )
-        self.shortcut_button.pack(side="right")
-        ctk.CTkLabel(
-            settings,
-            text="Password managers are skipped. Right-click a clip for more.",
-            text_color=MUTED,
-            anchor="w",
-            font=ctk.CTkFont(family="Segoe UI", size=11),
-        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 10))
-
-        footer = ctk.CTkFrame(self.root, fg_color="transparent")
-        footer.grid(row=4, column=0, sticky="ew", padx=14, pady=(2, 8))
+        footer = ctk.CTkFrame(page, fg_color="transparent")
+        footer.grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 8))
         self.hint = ctk.CTkLabel(
             footer,
             text="Enter pastes. Esc hides the window.",
@@ -356,8 +336,222 @@ class HistoryPopup:
             font=ctk.CTkFont(family="Segoe UI", size=12),
             command=self._undo,
         )
-        self.root.bind("<Configure>", self._on_configure)
-        self.root.withdraw()
+
+    def _build_settings_page(self, sounds_enabled: bool, startup_enabled: bool) -> None:
+        page = self.settings_page
+        page.grid_columnconfigure(0, weight=1)
+        page.grid_rowconfigure(1, weight=1)
+
+        header = ctk.CTkFrame(page, fg_color=PANEL)
+        header.grid(row=0, column=0, sticky="ew", padx=16, pady=(12, 0))
+        header.grid_columnconfigure(1, weight=1)
+        circle_button(header, "chevron-left", self._show_list, size=28, glyph=16, tip="Back").grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            header,
+            text="Settings",
+            text_color=TEXT,
+            fg_color="transparent",
+            font=ctk.CTkFont(family="Segoe UI", size=18, weight="bold"),
+        ).grid(row=0, column=1, sticky="w", padx=(12, 0))
+
+        body = ctk.CTkScrollableFrame(
+            page,
+            corner_radius=0,
+            border_width=0,
+            fg_color=PANEL,
+            scrollbar_fg_color=PANEL,
+            scrollbar_button_color=TRACK,
+            scrollbar_button_hover_color=NAVY,
+        )
+        body.grid(row=1, column=0, sticky="nsew", padx=0, pady=(8, 6))
+
+        self.sounds_switch = self._switch_row(body, "Sounds", "Play a click when something is copied.", self._toggle_sounds)
+        self.startup_switch = self._switch_row(
+            body,
+            "Start when Windows starts",
+            "Open ClipHistory in the tray after you sign in.",
+            self._toggle_startup,
+        )
+        self.pause_switch = self._switch_row(
+            body,
+            "Pause capturing",
+            "Leave the history as it is until you resume.",
+            self._toggle_pause,
+        )
+        if startup_enabled:
+            self.startup_switch.select()
+        if sounds_enabled:
+            self.sounds_switch.select()
+
+        shortcut = self._option_row(body, "Shortcut", "Opens the recent clips next to the pointer.")
+        self.shortcut_button = ctk.CTkButton(
+            shortcut,
+            text="Ctrl+Shift+V",
+            width=140,
+            height=28,
+            corner_radius=14,
+            fg_color=SEARCH,
+            hover_color=HOVER,
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=self._arm_shortcut,
+        )
+        self.shortcut_button.pack(side="right", padx=(0, 8))
+
+        clear = self._option_row(body, "Clear history", "Remove every clip. Pinned clips go too.")
+        self._bind_click(clear, self._clear_history)
+        quit_row = self._option_row(body, "Quit", "Close ClipHistory, including the tray icon.")
+        self._bind_click(quit_row, self._ask_quit)
+
+        self._quit_notice = ctk.CTkFrame(body, fg_color="#3A2A2A", corner_radius=10)
+        ctk.CTkLabel(
+            self._quit_notice,
+            text="Quit ClipHistory? Capturing stops and the tray icon closes.",
+            text_color=TEXT,
+            anchor="w",
+            justify="left",
+            wraplength=360,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+        ).pack(fill="x", padx=12, pady=(10, 6))
+        actions = ctk.CTkFrame(self._quit_notice, fg_color="transparent")
+        actions.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkButton(
+            actions,
+            text="Stay open",
+            width=96,
+            height=28,
+            corner_radius=14,
+            fg_color=SEARCH,
+            hover_color=HOVER,
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=self._cancel_quit,
+        ).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(
+            actions,
+            text="Quit",
+            width=72,
+            height=28,
+            corner_radius=14,
+            fg_color="#8E3B3B",
+            hover_color="#A34848",
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=self._quit,
+        ).pack(side="right")
+
+        self._settings_note = ctk.CTkLabel(
+            body,
+            text="Password managers are skipped. Right-click a clip to skip another app.",
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=400,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+        )
+        self._settings_note.pack(fill="x", padx=10, pady=(2, 8))
+
+    def _option_row(self, parent, title: str, detail: str) -> ctk.CTkFrame:
+        row = ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=10)
+        row.pack(fill="x", padx=8, pady=(0, 6))
+        text = ctk.CTkFrame(row, fg_color="transparent")
+        text.pack(side="left", fill="both", expand=True, padx=(12, 6), pady=8)
+        ctk.CTkLabel(
+            text,
+            text=title,
+            anchor="w",
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+        ).pack(fill="x")
+        ctk.CTkLabel(
+            text,
+            text=detail,
+            anchor="w",
+            justify="left",
+            text_color=MUTED,
+            wraplength=340,
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+        ).pack(fill="x")
+        return row
+
+    def _bind_click(self, widget, command) -> None:
+        widget.configure(cursor="hand2")
+        widget.bind("<Button-1>", lambda _event: command())
+        for child in widget.winfo_children():
+            self._bind_click(child, command)
+
+    def _switch_row(self, parent, title: str, detail: str, command):
+        row = self._option_row(parent, title, detail)
+        switch = Toggle(row, command=command)
+        switch.pack(side="right", padx=(0, 8))
+        return switch
+
+    def _open_settings(self) -> None:
+        self._hide_preview()
+        self._animate_to(True)
+
+    def _show_list(self) -> None:
+        if self._capturing_keys and self._shortcut:
+            self.shortcut_button.configure(text=self._shortcut)
+        self._capturing_keys = False
+        self._animate_to(False)
+
+    def _animate_to(self, settings: bool) -> None:
+        self._settings_open = settings
+        width = max(self.stage.winfo_width(), WINDOW_WIDTH)
+        self._slide_target = -float(width) if settings else 0.0
+        if self._slide_job is None:
+            self._slide_step()
+
+    def _slide_step(self) -> None:
+        self._slide_job = None
+        width = max(self.stage.winfo_width(), 1)
+        if self._settings_open:
+            self._slide_target = -float(width)
+        delta = self._slide_target - self._slide_x
+        if abs(delta) < 0.8:
+            self._slide_x = self._slide_target
+            self._place_pages()
+            return
+        self._slide_x += delta * 0.34
+        self._place_pages()
+        self._slide_job = self.root.after(16, self._slide_step)
+
+    def _place_pages(self) -> None:
+        width = max(self.stage.winfo_width(), 1)
+        height = max(self.stage.winfo_height(), 1)
+        self.list_page.configure(width=width, height=height)
+        self.settings_page.configure(width=width, height=height)
+        self.stage.coords(self._list_id, self._slide_x, 0)
+        self.stage.coords(self._settings_id, self._slide_x + width, 0)
+        self.stage.itemconfigure(self._list_id, width=width, height=height)
+        self.stage.itemconfigure(self._settings_id, width=width, height=height)
+
+    def _on_stage_configure(self, event) -> None:
+        if event.widget is not self.stage or self._slide_job is not None:
+            return
+        self._slide_x = -float(event.width) if self._settings_open else 0.0
+        self._slide_target = self._slide_x
+        self._place_pages()
+
+    def _toggle_pause(self) -> None:
+        if self.on_pause:
+            self.on_pause()
+
+    def _clear_history(self) -> None:
+        if self.on_clear:
+            self.on_clear()
+        self._show_list()
+
+    def _ask_quit(self) -> None:
+        self._quit_notice.pack(fill="x", padx=8, pady=(0, 6), before=self._settings_note)
+
+    def _cancel_quit(self) -> None:
+        self._quit_notice.pack_forget()
+
+    def _quit(self) -> None:
+        if self.on_quit:
+            self.on_quit()
 
     def _focus_search(self) -> None:
         self.search.focus_set()
@@ -391,11 +585,13 @@ class HistoryPopup:
         self._paused = paused
         if paused:
             self.paused_mark.grid()
-            self._menu.entryconfigure(0, label="Resume capturing", image=self._play_icon)
+            if not self.pause_switch.get():
+                self.pause_switch.select()
             self.root.title("ClipHistory - paused")
         else:
             self.paused_mark.grid_remove()
-            self._menu.entryconfigure(0, label="Pause capturing", image=self._pause_icon)
+            if self.pause_switch.get():
+                self.pause_switch.deselect()
             self.root.title("ClipHistory")
 
     def _refresh_hint(self) -> None:
@@ -409,65 +605,6 @@ class HistoryPopup:
         else:
             text = f"Enter pastes. Esc hides the window. {count} {noun}."
         self.hint.configure(text=text)
-
-    def _build_menu(self) -> None:
-        self._menu_photos: list[ImageTk.PhotoImage] = []
-        self._pause_icon = self._menu_photo("pause")
-        self._play_icon = self._menu_photo("play")
-        self._menu = tk.Menu(
-            self.root,
-            tearoff=0,
-            bg="#2A2A2A",
-            fg=TEXT,
-            activebackground="#3A3A3A",
-            activeforeground=TEXT,
-            bd=0,
-            relief="flat",
-            font=("Segoe UI", 10),
-        )
-        self._menu.add_command(
-            label="Pause capturing",
-            image=self._pause_icon,
-            compound="left",
-            command=self._menu_pause,
-        )
-        self._menu.add_command(
-            label="Clear history",
-            image=self._menu_photo("trash-2"),
-            compound="left",
-            command=self._menu_clear,
-        )
-        self._menu.add_separator()
-        self._menu.add_command(
-            label="Quit",
-            image=self._menu_photo("power"),
-            compound="left",
-            command=self._menu_quit,
-        )
-
-    def _menu_photo(self, name: str) -> ImageTk.PhotoImage:
-        photo = ImageTk.PhotoImage(glyph_image(name, 16))
-        self._menu_photos.append(photo)
-        return photo
-
-    def _open_menu(self) -> None:
-        self.more.update_idletasks()
-        x = self.more.winfo_rootx()
-        y = self.more.winfo_rooty() + self.more.winfo_height() + 4
-        self._menu.tk_popup(x, y)
-        self._menu.grab_release()
-
-    def _menu_pause(self) -> None:
-        if self.on_pause:
-            self.on_pause()
-
-    def _menu_clear(self) -> None:
-        if self.on_clear:
-            self.on_clear()
-
-    def _menu_quit(self) -> None:
-        if self.on_quit:
-            self.on_quit()
 
     def _clear_query(self) -> None:
         self.search.delete(0, "end")
@@ -563,20 +700,6 @@ class HistoryPopup:
         y = max(12, (screen_h - height) // 3)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
 
-    def _setting(self, parent, column: int, title: str, command):
-        line = ctk.CTkFrame(parent, fg_color="transparent")
-        line.grid(row=0, column=column, sticky="w" if column == 0 else "e", padx=12, pady=10)
-        ctk.CTkLabel(
-            line,
-            text=title,
-            anchor="w",
-            text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-        ).pack(side="left")
-        switch = Toggle(line, command=command)
-        switch.pack(side="left", padx=(8, 0))
-        return switch
-
     def _toggle_startup(self) -> None:
         enabled = bool(self.startup_switch.get())
         if self.on_startup and self.on_startup(enabled) is False:
@@ -601,6 +724,10 @@ class HistoryPopup:
     def _on_key(self, event):
         if self._capturing_keys:
             return self._capture_shortcut(event)
+        if self._settings_open:
+            if event.keysym == "Escape":
+                self._show_list()
+            return "break"
         if event.keysym == "Escape":
             self.hide()
             return "break"

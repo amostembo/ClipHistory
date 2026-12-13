@@ -60,4 +60,6 @@ def apply_startup(enabled: bool, shortcut: Path | None = None) -> None:
 
 
 def _ps_quote(value: str) -> str:
+    if any(character in value for character in ("\n", "\r", "\x00")):
+        raise OSError("The startup path is not usable")
     return "'" + value.replace("'", "''") + "'"

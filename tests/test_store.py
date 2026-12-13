@@ -121,6 +121,16 @@ class ClipStoreTests(unittest.TestCase):
         self.assertTrue(self.store.items[0]["pinned"])
         self.assertEqual(self.store.items[0]["source"], "Chrome")
 
+    def test_a_clip_cannot_point_outside_the_history_folder(self):
+        secret = Path(self.temporary.name) / "secret.txt"
+        secret.write_text("keep", encoding="utf-8")
+        self.store.forget({"kind": "image", "file": "../secret.txt", "hash": "ab" * 32})
+        self.store.forget({"kind": "image", "file": "images/../../secret.txt", "hash": "cd" * 32})
+        self.assertTrue(secret.exists())
+        self.assertEqual(secret.read_text(encoding="utf-8"), "keep")
+        self.assertIsNone(self.store.resolve({"file": "../secret.txt"}))
+        self.assertIsNone(self.store.resolve({"file": "images/../../secret.txt"}))
+
 
 class PreferenceTests(unittest.TestCase):
     def test_password_managers_are_skipped_until_the_list_is_saved(self):

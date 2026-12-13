@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import time
 from pathlib import Path
 
+_IMAGE_FILE = re.compile(r"images/[0-9a-f]{64}\.png\Z")
 MAX_ITEMS = 50
 MAX_CLIP_BYTES = 256 * 1024
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
@@ -104,11 +106,8 @@ class ClipStore:
         self.save()
 
     def resolve(self, item: dict) -> Path | None:
-        relative = item.get("file")
-        if not isinstance(relative, str) or not relative:
-            return None
-        path = self.root / relative
-        return path if path.exists() else None
+        path = image_path(self.root, item.get("file"))
+        return path if path is not None and path.is_file() else None
 
     def clear(self) -> None:
         removed = list(self.items)
@@ -185,9 +184,10 @@ class ClipStore:
             self.save()
             return DUPLICATE
         relative = f"images/{digest}.png"
-        folder = self.root / "images"
-        folder.mkdir(parents=True, exist_ok=True)
-        destination = self.root / relative
+        destination = image_path(self.root, relative)
+        if destination is None:
+            return IGNORED
+        destination.parent.mkdir(parents=True, exist_ok=True)
         if not destination.exists():
             destination.write_bytes(payload)
         now = float(self._clock())
@@ -266,8 +266,11 @@ class ClipStore:
             relative = item.get("file")
             if not relative or relative in kept:
                 continue
+            path = image_path(self.root, relative)
+            if path is None:
+                continue
             try:
-                (self.root / relative).unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -284,6 +287,8 @@ def _parse_item(item) -> dict | None:
         relative = item.get("file")
         digest = item.get("hash")
         if not isinstance(relative, str) or not isinstance(digest, str):
+            return None
+        if not _IMAGE_FILE.fullmatch(relative.replace("\\", "/")):
             return None
         try:
             width = int(item.get("width", 0))
@@ -312,6 +317,25 @@ def _parse_item(item) -> dict | None:
     parsed = {"kind": "text", "text": text, "created": created, "bytes": size}
     parsed.update(_extras(item))
     return parsed
+
+
+def image_path(root: Path, relative) -> Path | None:
+    """Only a screenshot saved inside this store. Nothing else on the computer."""
+
+    if not isinstance(relative, str):
+        return None
+    normalized = relative.replace("\\", "/")
+    if not _IMAGE_FILE.fullmatch(normalized):
+        return None
+    root_resolved = root.resolve()
+    candidate = root_resolved / "images" / normalized.split("/")[-1]
+    if candidate.is_symlink():
+        return None
+    try:
+        candidate.resolve().relative_to(root_resolved)
+    except ValueError:
+        return None
+    return candidate
 
 
 def _extras(item: dict) -> dict:
