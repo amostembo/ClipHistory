@@ -15,6 +15,8 @@ from cliphistory import sounds
 from cliphistory.settings import Settings
 from cliphistory.startup import apply_startup
 from cliphistory.store import IGNORED, ClipStore, read_image
+from cliphistory.theme import install
+from cliphistory import design
 from cliphistory.picker import QuickPicker
 from cliphistory.tray import TrayIcon
 from cliphistory.ui import HistoryPopup
@@ -25,11 +27,12 @@ HOTKEY_INTERVAL = 0.3
 
 class App:
     def __init__(self):
-        ctk.set_appearance_mode("dark")
         self.events: queue.Queue = queue.Queue()
         self.show_signal = ShowSignal(self.events)
         self.store = ClipStore()
         self.settings = Settings()
+        install(self.settings.theme)
+        ctk.set_appearance_mode("light" if design.IS_LIGHT else "dark")
         self.listener = ClipboardListener(self.events)
         self.paused = False
         self._closing = False
@@ -56,6 +59,8 @@ class App:
             on_app=self._set_app_capture,
             on_hotkey=self._set_hotkey,
             on_geometry=self._save_geometry,
+            on_theme=self._set_theme,
+            theme=self.settings.theme,
             geometry=self._saved_geometry(),
             sounds_enabled=self.settings.sounds,
             startup_enabled=self.settings.start_with_windows,
@@ -328,6 +333,14 @@ class App:
         pasted = self.listener.focus_and_paste(target)
         if not pasted:
             print("Copied the clip. The previous window could not be focused.", flush=True)
+
+    def _set_theme(self, choice: str) -> None:
+        self.settings.theme = choice
+        self.settings.save()
+        install(choice)
+        ctk.set_appearance_mode("light" if design.IS_LIGHT else "dark")
+        self.popup.retheme()
+        self.picker.retheme()
 
     def _set_sounds(self, enabled: bool) -> None:
         self.settings.sounds = enabled

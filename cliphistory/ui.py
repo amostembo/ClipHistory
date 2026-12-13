@@ -8,6 +8,7 @@ import tkinter as tk
 import customtkinter as ctk
 from PIL import Image, ImageDraw
 
+import cliphistory.design as design
 from cliphistory.design import (
     ACCENT,
     HOVER,
@@ -58,9 +59,9 @@ def _toggle_bitmap(amount: float, knob_x: float) -> Image.Image:
     width = Toggle._track_w * scale
     height = Toggle._track_h * scale
     knob = Toggle._knob * scale
-    image = Image.new("RGB", (width, height), SURFACE)
+    image = Image.new("RGB", (width, height), design.PANEL)
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=_mix("#3A3A3A", ACCENT, amount))
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=_mix(design.TRACK, design.ACCENT, amount))
     left = knob_x * scale
     top = (height - knob) / 2
     draw.ellipse((left, top, left + knob - 1, top + knob - 1), fill="#F4F4F4")
@@ -83,7 +84,7 @@ class Toggle(ctk.CTkFrame):
     _pad = 4
 
     def __init__(self, master, command=None):
-        super().__init__(master, fg_color="transparent", width=46, height=28)
+        super().__init__(master, fg_color=design.PANEL, width=46, height=28)
         self.grid_propagate(False)
         self.pack_propagate(False)
         self._command = command
@@ -92,7 +93,7 @@ class Toggle(ctk.CTkFrame):
         self._photo = None
         self._x = float(self._pad)
         self._target = self._x
-        self._face = ctk.CTkLabel(self, text="", width=self._track_w, height=self._track_h, fg_color="transparent")
+        self._face = ctk.CTkLabel(self, text="", width=self._track_w, height=self._track_h, fg_color=design.PANEL)
         self._face.place(relx=0.5, rely=0.5, anchor="center")
         self._face.bind("<Button-1>", self._click)
         self.bind("<Button-1>", self._click)
@@ -170,7 +171,9 @@ class HistoryPopup:
         on_app=None,
         on_hotkey=None,
         on_geometry=None,
+        on_theme=None,
         geometry: tuple | None = None,
+        theme: str = "windows",
         sounds_enabled: bool = True,
         startup_enabled: bool = False,
         ignored_apps: list[str] | None = None,
@@ -192,6 +195,8 @@ class HistoryPopup:
         self.on_app = on_app
         self.on_hotkey = on_hotkey
         self.on_geometry = on_geometry
+        self.on_theme = on_theme
+        self._theme = theme if theme in ("windows", "light", "dark") else "windows"
         self._geometry = geometry
         self.media_root = media_root
         self._copied_job = None
@@ -218,15 +223,18 @@ class HistoryPopup:
         shown = listed_apps if listed_apps is not None else ignored_apps
         self._build(sounds_enabled, startup_enabled, shown or [], ignored_apps or [])
 
-    def _build(self, sounds_enabled: bool, startup_enabled: bool, listed_apps: list[str], ignored_apps: list[str]) -> None:
-        ctk.set_appearance_mode("dark")
+    def _build(self, sounds_enabled: bool, startup_enabled: bool, listed_apps: list[str], ignored_apps: list[str], reset_window: bool = True) -> None:
+        ctk.set_appearance_mode("light" if design.IS_LIGHT else "dark")
         self.root.title("ClipHistory")
         self.root.configure(fg_color=PANEL)
-        self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
-        self.root.minsize(400, 420)
+        if reset_window:
+            self.root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}")
+            self.root.minsize(400, 420)
         self.root.grid_columnconfigure(0, weight=1)
         self.root.grid_rowconfigure(0, weight=1)
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
+        if getattr(self, "stage", None) is not None:
+            self.stage.destroy()
 
         self.stage = tk.Canvas(self.root, highlightthickness=0, bd=0, bg=PANEL)
         self.stage.grid(row=0, column=0, sticky="nsew")
@@ -239,7 +247,45 @@ class HistoryPopup:
         self._build_settings_page(sounds_enabled, startup_enabled, listed_apps, ignored_apps)
         self.root.bind("<Configure>", self._on_configure)
         self.root.after(30, self._place_pages)
-        self.root.withdraw()
+        if reset_window:
+            self.root.withdraw()
+
+    def retheme(self) -> None:
+        shown = self._shown
+        settings_open = self._settings_open
+        items = list(self._items)
+        shortcut = self._shortcut
+        paused = self._paused
+        query = self.search.get() if getattr(self, "search", None) is not None else ""
+        sounds = bool(self.sounds_switch.get())
+        startup = bool(self.startup_switch.get())
+        listed = list(getattr(self, "_listed", []))
+        ignored = [name for name in listed if not self._app_switches.get(name.casefold()) or not self._app_switches[name.casefold()].get()]
+        if self._slide_job is not None:
+            self.root.after_cancel(self._slide_job)
+            self._slide_job = None
+        self._settings_open = False
+        self._slide_x = 0.0
+        self._slide_target = 0.0
+        self._preview = None
+        self._preview_label = None
+        self._build(sounds, startup, listed, ignored, reset_window=False)
+        self.set_items(items)
+        self.set_shortcut(shortcut)
+        if query:
+            self.search.insert("end", query)
+            self._selected = 0
+            self._rebuild()
+        if paused:
+            self.set_paused(True)
+        if settings_open:
+            width = max(self.stage.winfo_width(), WINDOW_WIDTH)
+            self._settings_open = True
+            self._slide_x = -float(width)
+            self._slide_target = self._slide_x
+            self._place_pages()
+        if shown:
+            use_dark_titlebar(int(self.root.winfo_id()), not design.IS_LIGHT)
 
     def _build_list_page(self) -> None:
         page = self.list_page
@@ -370,6 +416,40 @@ class HistoryPopup:
         )
         body.grid(row=1, column=0, sticky="nsew", padx=0, pady=(8, 6))
         self._settings_body = body
+
+        theme_row = ctk.CTkFrame(body, fg_color=SURFACE, corner_radius=10)
+        theme_row.pack(fill="x", padx=8, pady=(0, 6))
+        ctk.CTkLabel(
+            theme_row,
+            text="Theme",
+            anchor="w",
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+        ).pack(fill="x", padx=12, pady=(8, 0))
+        ctk.CTkLabel(
+            theme_row,
+            text="Windows follows the system theme. Switches use your Windows color.",
+            anchor="w",
+            justify="left",
+            text_color=MUTED,
+            wraplength=400,
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+        ).pack(fill="x", padx=12, pady=(0, 6))
+        self.theme_picker = ctk.CTkSegmentedButton(
+            theme_row,
+            values=["Windows", "Light", "Dark"],
+            height=28,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            fg_color=SEARCH,
+            selected_color=design.ACCENT,
+            selected_hover_color=design.ACCENT,
+            unselected_color=SEARCH,
+            unselected_hover_color=HOVER,
+            text_color=TEXT,
+        )
+        self.theme_picker.pack(fill="x", padx=12, pady=(0, 10))
+        self.theme_picker.set({"windows": "Windows", "light": "Light", "dark": "Dark"}[self._theme])
+        self.theme_picker.configure(command=self._choose_theme)
 
         self.sounds_switch = self._switch_row(body, "Sounds", "Play a click when something is copied.", self._toggle_sounds)
         self.startup_switch = self._switch_row(
@@ -554,6 +634,14 @@ class HistoryPopup:
         self._slide_x = -float(event.width) if self._settings_open else 0.0
         self._slide_target = self._slide_x
         self._place_pages()
+
+    def _choose_theme(self, label: str) -> None:
+        choice = {"Windows": "windows", "Light": "light", "Dark": "dark"}.get(label, "windows")
+        if choice == self._theme:
+            return
+        self._theme = choice
+        if self.on_theme:
+            self.root.after(1, lambda chosen=choice: self.on_theme(chosen))
 
     def _toggle_pause(self) -> None:
         if self.on_pause:
@@ -774,7 +862,7 @@ class HistoryPopup:
         self._shown = True
         self.root.deiconify()
         self.root.update_idletasks()
-        use_dark_titlebar(int(self.root.winfo_id()))
+        use_dark_titlebar(int(self.root.winfo_id()), not design.IS_LIGHT)
         self.root.lift()
         self.root.attributes("-topmost", True)
         self.root.focus_force()

@@ -33,6 +33,14 @@ class QuickPicker:
         self.window.attributes("-topmost", True)
         self.window.configure(fg_color=PANEL)
         self.window.title("Clipboard")
+        self._compose()
+        for key in ("<Escape>", "<Down>", "<Up>", "<Return>"):
+            self.window.bind(key, self._on_key)
+
+    def _compose(self) -> None:
+        for child in self.window.winfo_children():
+            child.destroy()
+        self.window.configure(fg_color=PANEL)
         brand(self.window, size=15).pack(anchor="w", padx=12, pady=(8, 2))
         self._list = ctk.CTkScrollableFrame(
             self.window,
@@ -44,8 +52,15 @@ class QuickPicker:
             scrollbar_button_hover_color=WHITE,
         )
         self._list.pack(fill="both", expand=True, padx=2, pady=(0, 6))
-        for key in ("<Escape>", "<Down>", "<Up>", "<Return>"):
-            self.window.bind(key, self._on_key)
+
+    def retheme(self) -> None:
+        items = list(self._items)
+        selected = self._selected
+        self._compose()
+        self._items = items
+        self._selected = selected
+        if self._shown:
+            self._rebuild()
 
     @property
     def visible(self) -> bool:

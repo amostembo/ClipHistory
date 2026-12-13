@@ -486,10 +486,10 @@ def clip_window_corners(hwnd: int, radius: int = 26) -> None:
         user32.SetWindowRgn(target, region, True)
 
 
-def use_dark_titlebar(hwnd: int) -> None:
+def use_dark_titlebar(hwnd: int, dark: bool = True) -> None:
     root = user32.GetAncestor(_hwnd(hwnd), GA_ROOT)
     target = _hwnd(int(root or hwnd))
-    dark = ctypes.c_int(1)
+    dark = ctypes.c_int(1 if dark else 0)
     preference = ctypes.c_int(2)
     dwmapi.DwmSetWindowAttribute(target, 20, ctypes.byref(dark), ctypes.sizeof(dark))
     dwmapi.DwmSetWindowAttribute(target, 33, ctypes.byref(preference), ctypes.sizeof(preference))

@@ -28,9 +28,29 @@ COPY = "#3A3A3A"
 COPY_HOVER = "#4A4A4A"
 ACCENT = "#60CDFF"
 DIVIDER = "#5C5C5C"
-TRACK = "#3A3A3A"
+TRACK = "#4E4E4E"
 WHITE = SURFACE
 NAVY = ACCENT
+IS_LIGHT = False
+
+
+def use_palette(colors: dict, light: bool) -> None:
+    global PANEL, SURFACE, SEARCH, TEXT, MUTED, HOVER, SELECTED, COPY, COPY_HOVER, ACCENT, DIVIDER, TRACK, WHITE, NAVY, IS_LIGHT
+    PANEL = colors["PANEL"]
+    SURFACE = colors["SURFACE"]
+    SEARCH = colors["SEARCH"]
+    TEXT = colors["TEXT"]
+    MUTED = colors["MUTED"]
+    HOVER = colors["HOVER"]
+    SELECTED = colors["SELECTED"]
+    COPY = colors["COPY"]
+    COPY_HOVER = colors["COPY_HOVER"]
+    ACCENT = colors["ACCENT"]
+    DIVIDER = colors["DIVIDER"]
+    TRACK = colors["TRACK"]
+    WHITE = colors["WHITE"]
+    NAVY = colors["NAVY"]
+    IS_LIGHT = light
 
 _icons: dict[tuple[str, int, str], ctk.CTkImage] = {}
 _codepoints: dict[str, int] | None = None
@@ -137,7 +157,9 @@ def glyph_image(name: str, size: int, color: str = TEXT) -> Image.Image:
     return image
 
 
-def icon(name: str, size: int, color: str = TEXT) -> ctk.CTkImage:
+def icon(name: str, size: int, color: str | None = None) -> ctk.CTkImage:
+    if color is None:
+        color = TEXT
     key = (name, size, color)
     cached = _icons.get(key)
     if cached is None:
@@ -147,7 +169,9 @@ def icon(name: str, size: int, color: str = TEXT) -> ctk.CTkImage:
     return cached
 
 
-def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 15, tip: str = "", glyph_color: str = TEXT) -> ctk.CTkFrame:
+def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 15, tip: str = "", glyph_color: str | None = None) -> ctk.CTkFrame:
+    if glyph_color is None:
+        glyph_color = TEXT
     button = ctk.CTkFrame(
         parent,
         width=size,

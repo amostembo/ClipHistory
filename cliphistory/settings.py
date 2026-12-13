@@ -9,6 +9,7 @@ from cliphistory.store import default_path, safe_replace
 from cliphistory.win32 import parse_hotkey
 
 DEFAULT_HOTKEY = "ctrl+shift+v"
+THEMES = ("windows", "light", "dark")
 DEFAULT_IGNORED = (
     "keepass.exe",
     "keepassxc.exe",
@@ -32,6 +33,7 @@ class Settings:
         self.sounds = True
         self.start_with_windows = False
         self.hotkey = DEFAULT_HOTKEY
+        self.theme = "windows"
         self.ignored_apps = list(DEFAULT_IGNORED)
         self.listed_apps = list(DEFAULT_IGNORED)
         self.window_x: int | None = None
@@ -91,6 +93,9 @@ class Settings:
         hotkey = data.get("hotkey")
         if isinstance(hotkey, str) and parse_hotkey(hotkey):
             self.hotkey = hotkey.strip().lower()
+        theme = data.get("theme")
+        if isinstance(theme, str) and theme in THEMES:
+            self.theme = theme
         ignored = data.get("ignored_apps")
         if isinstance(ignored, list):
             self.ignored_apps = _exe_names(ignored)
@@ -109,6 +114,7 @@ class Settings:
             "sounds": self.sounds,
             "start_with_windows": self.start_with_windows,
             "hotkey": self.hotkey,
+            "theme": self.theme,
             "ignored_apps": self.ignored_apps,
             "listed_apps": self.listed_apps,
             "window_x": self.window_x,
