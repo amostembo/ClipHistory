@@ -51,6 +51,16 @@ class Settings:
         self.ignored_apps.append(exe.strip())
         self.save()
 
+    def allow_app(self, exe: str) -> None:
+        if not isinstance(exe, str) or not exe.strip():
+            return
+        folded = exe.strip().casefold()
+        kept = [name for name in self.ignored_apps if name.casefold() != folded]
+        if len(kept) == len(self.ignored_apps):
+            return
+        self.ignored_apps = kept
+        self.save()
+
     def load(self) -> None:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))

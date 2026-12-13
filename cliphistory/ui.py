@@ -27,7 +27,7 @@ from cliphistory.design import (
     preview_line,
     _open_image,
 )
-from cliphistory.win32 import parse_hotkey, use_dark_titlebar
+from cliphistory.win32 import app_label, parse_hotkey, use_dark_titlebar
 
 BG = PANEL
 CARD = PANEL
@@ -167,11 +167,13 @@ class HistoryPopup:
         on_delete=None,
         on_undo=None,
         on_ignore=None,
+        on_allow=None,
         on_hotkey=None,
         on_geometry=None,
         geometry: tuple | None = None,
         sounds_enabled: bool = True,
         startup_enabled: bool = False,
+        ignored_apps: list[str] | None = None,
         media_root: Path | None = None,
     ):
         self.root = root
@@ -186,6 +188,7 @@ class HistoryPopup:
         self.on_delete = on_delete
         self.on_undo = on_undo
         self.on_ignore = on_ignore
+        self.on_allow = on_allow
         self.on_hotkey = on_hotkey
         self.on_geometry = on_geometry
         self._geometry = geometry
@@ -211,9 +214,9 @@ class HistoryPopup:
         self._slide_x = 0.0
         self._slide_target = 0.0
         self._slide_job = None
-        self._build(sounds_enabled, startup_enabled)
+        self._build(sounds_enabled, startup_enabled, ignored_apps or [])
 
-    def _build(self, sounds_enabled: bool, startup_enabled: bool) -> None:
+    def _build(self, sounds_enabled: bool, startup_enabled: bool, ignored_apps: list[str]) -> None:
         ctk.set_appearance_mode("dark")
         self.root.title("ClipHistory")
         self.root.configure(fg_color=PANEL)
@@ -231,7 +234,7 @@ class HistoryPopup:
         self._list_id = self.stage.create_window(0, 0, window=self.list_page, anchor="nw")
         self._settings_id = self.stage.create_window(0, 0, window=self.settings_page, anchor="nw")
         self._build_list_page()
-        self._build_settings_page(sounds_enabled, startup_enabled)
+        self._build_settings_page(sounds_enabled, startup_enabled, ignored_apps)
         self.root.bind("<Configure>", self._on_configure)
         self.root.after(30, self._place_pages)
         self.root.withdraw()
@@ -337,7 +340,7 @@ class HistoryPopup:
             command=self._undo,
         )
 
-    def _build_settings_page(self, sounds_enabled: bool, startup_enabled: bool) -> None:
+    def _build_settings_page(self, sounds_enabled: bool, startup_enabled: bool, ignored_apps: list[str]) -> None:
         page = self.settings_page
         page.grid_columnconfigure(0, weight=1)
         page.grid_rowconfigure(1, weight=1)
@@ -364,6 +367,7 @@ class HistoryPopup:
             scrollbar_button_hover_color=NAVY,
         )
         body.grid(row=1, column=0, sticky="nsew", padx=0, pady=(8, 6))
+        self._settings_body = body
 
         self.sounds_switch = self._switch_row(body, "Sounds", "Play a click when something is copied.", self._toggle_sounds)
         self.startup_switch = self._switch_row(
@@ -398,58 +402,49 @@ class HistoryPopup:
         )
         self.shortcut_button.pack(side="right", padx=(0, 8))
 
-        clear = self._option_row(body, "Clear history", "Remove every clip. Pinned clips go too.")
-        self._bind_click(clear, self._clear_history)
-        quit_row = self._option_row(body, "Quit", "Close ClipHistory, including the tray icon.")
-        self._bind_click(quit_row, self._ask_quit)
-
-        self._quit_notice = ctk.CTkFrame(body, fg_color="#3A2A2A", corner_radius=10)
         ctk.CTkLabel(
-            self._quit_notice,
-            text="Quit ClipHistory? Capturing stops and the tray icon closes.",
-            text_color=TEXT,
-            anchor="w",
-            justify="left",
-            wraplength=360,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-        ).pack(fill="x", padx=12, pady=(10, 6))
-        actions = ctk.CTkFrame(self._quit_notice, fg_color="transparent")
-        actions.pack(fill="x", padx=12, pady=(0, 10))
-        ctk.CTkButton(
-            actions,
-            text="Stay open",
-            width=96,
-            height=28,
-            corner_radius=14,
-            fg_color=SEARCH,
-            hover_color=HOVER,
-            text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            command=self._cancel_quit,
-        ).pack(side="right", padx=(8, 0))
-        ctk.CTkButton(
-            actions,
-            text="Quit",
-            width=72,
-            height=28,
-            corner_radius=14,
-            fg_color="#8E3B3B",
-            hover_color="#A34848",
-            text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            command=self._quit,
-        ).pack(side="right")
-
-        self._settings_note = ctk.CTkLabel(
             body,
-            text="Password managers are skipped. Right-click a clip to skip another app.",
-            text_color=MUTED,
+            text="Skipped apps",
+            anchor="w",
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+        ).pack(fill="x", padx=20, pady=(8, 0))
+        ctk.CTkLabel(
+            body,
+            text="These apps are not captured. Right-click a clip to skip another one.",
             anchor="w",
             justify="left",
+            text_color=MUTED,
             wraplength=400,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+        ).pack(fill="x", padx=20, pady=(0, 6))
+        self._skipped = ctk.CTkFrame(body, fg_color="transparent")
+        self._skipped.pack(fill="x")
+        self.set_ignored(ignored_apps)
+
+        clear = self._option_row(body, "Clear history", "Remove every clip. Pinned clips go too.")
+        self._bind_click(clear, self._ask_clear)
+        self._quit_row = self._option_row(body, "Quit", "Close ClipHistory, including the tray icon.")
+        self._bind_click(self._quit_row, self._ask_quit)
+
+        self._clear_notice = self._warning(
+            body,
+            "Clear history? Every clip is removed, including pinned ones.",
+            "Keep clips",
+            self._cancel_clear,
+            "Clear",
+            self._confirm_clear,
         )
-        self._settings_note.pack(fill="x", padx=10, pady=(2, 8))
+        self._quit_notice = self._warning(
+            body,
+            "Quit ClipHistory? Capturing stops and the tray icon closes.",
+            "Stay open",
+            self._cancel_quit,
+            "Quit",
+            self._quit,
+        )
+        self._settings_anchor = ctk.CTkFrame(body, fg_color="transparent", height=1)
+        self._settings_anchor.pack(fill="x", pady=(0, 8))
 
     def _option_row(self, parent, title: str, detail: str) -> ctk.CTkFrame:
         row = ctk.CTkFrame(parent, fg_color=SURFACE, corner_radius=10)
@@ -494,6 +489,8 @@ class HistoryPopup:
         if self._capturing_keys and self._shortcut:
             self.shortcut_button.configure(text=self._shortcut)
         self._capturing_keys = False
+        self._cancel_clear()
+        self._cancel_quit()
         self._animate_to(False)
 
     def _animate_to(self, settings: bool) -> None:
@@ -538,13 +535,132 @@ class HistoryPopup:
         if self.on_pause:
             self.on_pause()
 
-    def _clear_history(self) -> None:
+    def set_ignored(self, names: list[str]) -> None:
+        self._ignored = [name for name in names if isinstance(name, str) and name.strip()]
+        for child in self._skipped.winfo_children():
+            child.destroy()
+        if not self._ignored:
+            ctk.CTkLabel(
+                self._skipped,
+                text="No apps are skipped.",
+                anchor="w",
+                text_color=MUTED,
+                font=ctk.CTkFont(family="Segoe UI", size=12),
+            ).pack(fill="x", padx=20, pady=(0, 8))
+            return
+        for name in self._ignored:
+            row = ctk.CTkFrame(self._skipped, fg_color=SURFACE, corner_radius=10)
+            row.pack(fill="x", padx=8, pady=(0, 4))
+            ctk.CTkLabel(
+                row,
+                text=app_label(name),
+                anchor="w",
+                text_color=TEXT,
+                font=ctk.CTkFont(family="Segoe UI", size=13),
+            ).pack(side="left", padx=(12, 8), pady=6)
+            ctk.CTkLabel(
+                row,
+                text=name,
+                anchor="w",
+                text_color=MUTED,
+                font=ctk.CTkFont(family="Segoe UI", size=11),
+            ).pack(side="left", pady=6)
+            ctk.CTkButton(
+                row,
+                text="Allow",
+                width=64,
+                height=24,
+                corner_radius=12,
+                fg_color=SEARCH,
+                hover_color=HOVER,
+                text_color=TEXT,
+                font=ctk.CTkFont(family="Segoe UI", size=12),
+                command=lambda exe=name: self._allow(exe),
+            ).pack(side="right", padx=(0, 8), pady=5)
+
+    def _allow(self, exe: str) -> None:
+        if self.on_allow:
+            self.on_allow(exe)
+            return
+        self.set_ignored([name for name in self._ignored if name.casefold() != exe.casefold()])
+
+    def _warning(self, parent, message: str, stay: str, stay_command, act: str, act_command) -> ctk.CTkFrame:
+        notice = ctk.CTkFrame(parent, fg_color="#3A2A2A", corner_radius=10)
+        ctk.CTkLabel(
+            notice,
+            text=message,
+            text_color=TEXT,
+            anchor="w",
+            justify="left",
+            wraplength=360,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+        ).pack(fill="x", padx=12, pady=(10, 6))
+        actions = ctk.CTkFrame(notice, fg_color="transparent")
+        actions.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkButton(
+            actions,
+            text=stay,
+            width=96,
+            height=28,
+            corner_radius=14,
+            fg_color=SEARCH,
+            hover_color=HOVER,
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=stay_command,
+        ).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(
+            actions,
+            text=act,
+            width=72,
+            height=28,
+            corner_radius=14,
+            fg_color="#8E3B3B",
+            hover_color="#A34848",
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=act_command,
+        ).pack(side="right")
+        return notice
+
+    def ask_clear(self) -> None:
+        self._open_settings()
+        self._ask_clear()
+
+    def ask_quit(self) -> None:
+        self._open_settings()
+        self._ask_quit()
+
+    def _ask_clear(self) -> None:
+        self._cancel_quit()
+        self._clear_notice.pack(fill="x", padx=8, pady=(0, 6), before=self._quit_row)
+        self._reveal(self._clear_notice)
+
+    def _cancel_clear(self) -> None:
+        self._clear_notice.pack_forget()
+
+    def _confirm_clear(self) -> None:
+        self._cancel_clear()
         if self.on_clear:
             self.on_clear()
         self._show_list()
 
     def _ask_quit(self) -> None:
-        self._quit_notice.pack(fill="x", padx=8, pady=(0, 6), before=self._settings_note)
+        self._cancel_clear()
+        self._quit_notice.pack(fill="x", padx=8, pady=(0, 6), before=self._settings_anchor)
+        self._reveal(self._quit_notice)
+
+    def _reveal(self, widget) -> None:
+        self.root.update_idletasks()
+        canvas = self._settings_body._parent_canvas
+        top = widget.winfo_y()
+        bottom = top + max(widget.winfo_height(), 1)
+        visible = max(canvas.winfo_height(), 1)
+        content = max(self._settings_body.winfo_height(), 1)
+        if bottom <= visible:
+            canvas.yview_moveto(0)
+            return
+        canvas.yview_moveto(min(1.0, max(0.0, (bottom - visible + 12) / content)))
 
     def _cancel_quit(self) -> None:
         self._quit_notice.pack_forget()

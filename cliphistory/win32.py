@@ -315,6 +315,14 @@ _APP_NAMES = {
     "discord.exe": "Discord",
     "telegram.exe": "Telegram",
     "spotify.exe": "Spotify",
+    "keepass.exe": "KeePass",
+    "keepassxc.exe": "KeePassXC",
+    "1password.exe": "1Password",
+    "bitwarden.exe": "Bitwarden",
+    "lastpass.exe": "LastPass",
+    "nordpass.exe": "NordPass",
+    "dashlane.exe": "Dashlane",
+    "protonpass.exe": "Proton Pass",
 }
 
 
@@ -350,6 +358,12 @@ def _with_source(payload: dict) -> dict:
         payload["source"] = source["name"]
         payload["exe"] = source["exe"]
     return payload
+
+
+def app_label(exe: str) -> str:
+    if not isinstance(exe, str) or not exe.strip():
+        return ""
+    return _friendly_app(exe.strip())
 
 
 def _friendly_app(exe: str) -> str:

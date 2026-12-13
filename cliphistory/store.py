@@ -10,7 +10,10 @@ import re
 import time
 from pathlib import Path
 
+from cliphistory.protect import seal, unseal
+
 _IMAGE_FILE = re.compile(r"images/[0-9a-f]{64}\.png\Z")
+_PNG_MAGIC = b"\x89PNG"
 MAX_ITEMS = 50
 MAX_CLIP_BYTES = 256 * 1024
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
@@ -146,34 +149,42 @@ class ClipStore:
         self.save()
 
     def load(self) -> None:
+        raw = b""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            raw_items = data.get("items", [])
-        except (OSError, json.JSONDecodeError, AttributeError, TypeError):
-            self.items = []
-            return
-        if not isinstance(raw_items, list):
-            self.items = []
-            return
-        cleaned: list[dict] = []
-        for item in raw_items:
-            parsed = _parse_item(item)
-            if parsed is not None:
-                cleaned.append(parsed)
-        self.items = cleaned
-        removed = self._trim()
-        if removed:
-            self._cleanup_files(removed)
-            self.save()
+            raw = self.path.read_bytes()
+        except OSError:
+            raw = b""
+        sealed = True
+        if raw:
+            try:
+                plain, sealed = unseal(raw)
+                data = json.loads(plain.decode("utf-8"))
+                raw_items = data.get("items", [])
+            except (OSError, json.JSONDecodeError, AttributeError, TypeError, UnicodeError, ValueError):
+                self.items = []
+                raw_items = None
+                sealed = True
+            if isinstance(raw_items, list):
+                cleaned: list[dict] = []
+                for item in raw_items:
+                    parsed = _parse_item(item)
+                    if parsed is not None:
+                        cleaned.append(parsed)
+                self.items = cleaned
+                removed = self._trim()
+                if removed:
+                    self._cleanup_files(removed)
+                if removed or not sealed:
+                    self.save()
+            else:
+                self.items = []
+        self._seal_images()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"items": self.items}
+        payload = json.dumps({"items": self.items}, ensure_ascii=False, indent=2).encode("utf-8")
         temporary = self.path.with_suffix(".json.tmp")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        temporary.write_bytes(seal(payload))
         temporary.replace(self.path)
 
     def _add_image_bytes(self, payload: bytes, width: int, height: int, source: str | None = None, exe: str | None = None) -> str:
@@ -189,7 +200,7 @@ class ClipStore:
             return IGNORED
         destination.parent.mkdir(parents=True, exist_ok=True)
         if not destination.exists():
-            destination.write_bytes(payload)
+            destination.write_bytes(seal(payload))
         now = float(self._clock())
         previous = None
         removed = []
@@ -273,6 +284,38 @@ class ClipStore:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+    def _seal_images(self) -> None:
+        folder = self.root / "images"
+        if not folder.is_dir():
+            return
+        for path in folder.iterdir():
+            if image_path(self.root, f"images/{path.name}") is None:
+                continue
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if not raw.startswith(_PNG_MAGIC):
+                continue
+            temporary = path.with_suffix(".png.tmp")
+            temporary.write_bytes(seal(raw))
+            temporary.replace(path)
+
+
+def read_image(root: Path, relative) -> bytes | None:
+    """PNG bytes for a screenshot stored in this folder. Locked files are opened here."""
+
+    path = image_path(root, relative)
+    if path is None or not path.is_file():
+        return None
+    try:
+        plain, _sealed = unseal(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not plain.startswith(_PNG_MAGIC):
+        return None
+    return plain
 
 
 def _parse_item(item) -> dict | None:

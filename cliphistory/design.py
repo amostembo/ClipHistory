@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import time
@@ -11,6 +12,8 @@ from urllib.parse import urlparse
 
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont
+
+from cliphistory.store import read_image
 
 PANEL = "#2C2C2C"
 SURFACE = "#1F1F1F"
@@ -328,18 +331,13 @@ def _row_glyph(item: dict, media_root, photos: list) -> ctk.CTkImage:
 
 
 def _open_image(item: dict, media_root) -> Image.Image | None:
-    if item.get("kind") != "image":
+    if item.get("kind") != "image" or media_root is None:
         return None
-    relative = item.get("file")
-    if not isinstance(relative, str):
-        return None
-    path = Path(relative)
-    if not path.is_absolute() and media_root is not None:
-        path = Path(media_root) / relative
-    if not path.exists():
+    payload = read_image(Path(media_root), item.get("file"))
+    if not payload:
         return None
     try:
-        with Image.open(path) as image:
+        with Image.open(io.BytesIO(payload)) as image:
             return image.convert("RGBA")
     except OSError:
         return None

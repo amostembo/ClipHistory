@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import queue
 import sys
 import time
@@ -13,7 +14,7 @@ from PIL import Image
 from cliphistory import sounds
 from cliphistory.settings import Settings
 from cliphistory.startup import apply_startup
-from cliphistory.store import IGNORED, ClipStore
+from cliphistory.store import IGNORED, ClipStore, read_image
 from cliphistory.picker import QuickPicker
 from cliphistory.tray import TrayIcon
 from cliphistory.ui import HistoryPopup
@@ -52,19 +53,21 @@ class App:
             on_delete=self._delete_clip,
             on_undo=self._undo_delete,
             on_ignore=self._ignore_app,
+            on_allow=self._allow_app,
             on_hotkey=self._set_hotkey,
             on_geometry=self._save_geometry,
             geometry=self._saved_geometry(),
             sounds_enabled=self.settings.sounds,
             startup_enabled=self.settings.start_with_windows,
+            ignored_apps=self.settings.ignored_apps,
             media_root=self.store.root,
         )
         self.picker = QuickPicker(self.root, on_paste=self._paste_from_picker, media_root=self.store.root)
         self.tray = TrayIcon(
             on_show=self._request_show,
             on_toggle_pause=lambda: self.events.put(("pause", None)),
-            on_clear=lambda: self.events.put(("clear", None)),
-            on_quit=lambda: self.events.put(("quit", None)),
+            on_clear=lambda: self.events.put(("confirm-clear", None)),
+            on_quit=lambda: self.events.put(("confirm-quit", None)),
             is_paused=lambda: self.paused,
         )
 
@@ -140,6 +143,14 @@ class App:
             self.paused = not self.paused
             self._refresh_title()
             self.popup.set_paused(self.paused)
+            return
+        if kind == "confirm-clear":
+            self._show(foreground_hwnd())
+            self.popup.ask_clear()
+            return
+        if kind == "confirm-quit":
+            self._show(foreground_hwnd())
+            self.popup.ask_quit()
             return
         if kind == "clear":
             self._finish_undo(discard=True)
@@ -253,6 +264,11 @@ class App:
 
     def _ignore_app(self, exe: str) -> None:
         self.settings.ignore_app(exe)
+        self.popup.set_ignored(self.settings.ignored_apps)
+
+    def _allow_app(self, exe: str) -> None:
+        self.settings.allow_app(exe)
+        self.popup.set_ignored(self.settings.ignored_apps)
 
     def _set_hotkey(self, spec: str) -> None:
         self.settings.hotkey = spec.strip().lower()
@@ -288,11 +304,11 @@ class App:
 
     def _write_clip(self, item: dict) -> bool:
         if item.get("kind") == "image":
-            path = self.store.resolve(item)
-            if path is None:
+            payload = read_image(self.store.root, item.get("file"))
+            if not payload:
                 print("That screenshot is no longer on disk.", file=sys.stderr)
                 return False
-            with Image.open(path) as image:
+            with Image.open(io.BytesIO(payload)) as image:
                 prepared = image.copy()
             if not self.listener.write_image(prepared):
                 print("Couldn't put the screenshot on the clipboard.", file=sys.stderr)

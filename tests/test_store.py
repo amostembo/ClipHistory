@@ -1,11 +1,14 @@
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from PIL import Image
 
+from cliphistory.protect import SEAL
 from cliphistory.settings import Settings
-from cliphistory.store import DUPLICATE, IGNORED, MAX_CLIP_BYTES, MAX_ITEMS, NEW, ClipStore
+from cliphistory.store import DUPLICATE, IGNORED, MAX_CLIP_BYTES, MAX_ITEMS, NEW, ClipStore, read_image
 from cliphistory.win32 import parse_hotkey
 
 
@@ -130,6 +133,49 @@ class ClipStoreTests(unittest.TestCase):
         self.assertEqual(secret.read_text(encoding="utf-8"), "keep")
         self.assertIsNone(self.store.resolve({"file": "../secret.txt"}))
         self.assertIsNone(self.store.resolve({"file": "images/../../secret.txt"}))
+        self.assertIsNone(read_image(self.store.root, "../secret.txt"))
+
+    def test_history_is_locked_to_this_windows_account(self):
+        self.store.add("secret clipboard text")
+        raw = self.path.read_bytes()
+        self.assertTrue(raw.startswith(SEAL))
+        self.assertNotIn(b"secret clipboard text", raw)
+        reloaded = ClipStore(self.path)
+        self.assertEqual(reloaded.items[0]["text"], "secret clipboard text")
+
+    def test_an_older_plain_history_file_is_locked_on_open(self):
+        self.path.write_text(
+            json.dumps({"items": [{"kind": "text", "text": "legacy clip", "created": 1, "bytes": 11}]}),
+            encoding="utf-8",
+        )
+        reloaded = ClipStore(self.path)
+        self.assertEqual(reloaded.items[0]["text"], "legacy clip")
+        raw = self.path.read_bytes()
+        self.assertTrue(raw.startswith(SEAL))
+        self.assertNotIn(b"legacy clip", raw)
+
+    def test_screenshot_bytes_are_locked(self):
+        image = Image.new("RGB", (8, 8), (1, 2, 3))
+        self.store.add_image(image)
+        saved = self.store.resolve(self.store.items[0])
+        assert saved is not None
+        self.assertFalse(saved.read_bytes().startswith(b"\x89PNG"))
+        opened = read_image(self.store.root, self.store.items[0]["file"])
+        assert opened is not None
+        self.assertTrue(opened.startswith(b"\x89PNG"))
+        with Image.open(io.BytesIO(opened)) as decoded:
+            self.assertEqual(decoded.size, (8, 8))
+
+    def test_a_leftover_screenshot_is_locked_on_open(self):
+        folder = self.store.root / "images"
+        folder.mkdir()
+        leftover = folder / ("ab" * 32 + ".png")
+        Image.new("RGB", (4, 4), (9, 9, 9)).save(leftover, "PNG")
+        ClipStore(self.path)
+        self.assertTrue(leftover.read_bytes().startswith(SEAL))
+        opened = read_image(self.store.root, f"images/{leftover.name}")
+        assert opened is not None
+        self.assertTrue(opened.startswith(b"\x89PNG"))
 
 
 class PreferenceTests(unittest.TestCase):
@@ -141,6 +187,12 @@ class PreferenceTests(unittest.TestCase):
             settings.ignore_app("notepad.exe")
             reloaded = Settings(Path(folder) / "settings.json")
             self.assertTrue(reloaded.skips("notepad.exe"))
+            reloaded.allow_app("NOTEPAD.EXE")
+            reloaded.allow_app("KeePass.exe")
+            kept = Settings(Path(folder) / "settings.json")
+            self.assertFalse(kept.skips("notepad.exe"))
+            self.assertFalse(kept.skips("keepass.exe"))
+            self.assertTrue(kept.skips("bitwarden.exe"))
             self.assertIsNone(parse_hotkey("v"))
             self.assertEqual(parse_hotkey("ctrl+shift+v")[2], "Ctrl+Shift+V")
 
