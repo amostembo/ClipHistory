@@ -208,7 +208,7 @@ class HistoryPopup:
         self.more.grid(row=0, column=2, sticky="e")
         self._build_menu()
 
-        pill = ctk.CTkFrame(self.root, fg_color=SEARCH, image.png=18, height=36)
+        pill = ctk.CTkFrame(self.root, fg_color=SEARCH, corner_radius=18, height=36)
         pill.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 8))
         pill.grid_propagate(False)
         pill.grid_columnconfigure(1, weight=1)
