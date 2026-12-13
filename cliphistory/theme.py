@@ -29,7 +29,7 @@ LIGHT = {
     "MUTED": "#616161",
     "HOVER": "#E4E4E4",
     "SELECTED": "#DCDCDC",
-    "COPY": "#E6E6E6",
+    "COPY": "#EFEFEF",
     "COPY_HOVER": "#D4D4D4",
     "DIVIDER": "#D0D0D0",
     "TRACK": "#C8C8C8",
@@ -72,6 +72,16 @@ def resolved(choice: str) -> str:
     if choice == "dark":
         return "dark"
     return "light" if windows_prefers_light() else "dark"
+
+
+def system_look() -> tuple[str, str]:
+    """Windows app theme and accent color, so the app can follow a live change."""
+
+    return resolved("windows"), windows_accent()
+
+
+def windows_theme_changed(choice: str, previous: tuple[str, str], current: tuple[str, str]) -> bool:
+    return choice == "windows" and previous != current
 
 
 def install(choice: str) -> str:

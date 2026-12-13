@@ -15,7 +15,7 @@ from cliphistory import sounds
 from cliphistory.settings import Settings
 from cliphistory.startup import apply_startup
 from cliphistory.store import IGNORED, ClipStore, read_image
-from cliphistory.theme import install
+from cliphistory.theme import install, system_look, windows_theme_changed
 from cliphistory import design
 from cliphistory.picker import QuickPicker
 from cliphistory.tray import TrayIcon
@@ -33,6 +33,7 @@ class App:
         self.settings = Settings()
         install(self.settings.theme)
         ctk.set_appearance_mode("light" if design.IS_LIGHT else "dark")
+        self._system_look = system_look()
         self.listener = ClipboardListener(self.events)
         self.paused = False
         self._closing = False
@@ -87,6 +88,7 @@ class App:
         self.tray.start()
         self._refresh_title()
         self._drain_job = self.root.after(50, self._drain)
+        self.root.after(500, self._watch_system_theme)
         self._announce()
         self.popup.set_shortcut(self.listener.hotkey_label)
         if not background:
@@ -334,13 +336,37 @@ class App:
         if not pasted:
             print("Copied the clip. The previous window could not be focused.", flush=True)
 
-    def _set_theme(self, choice: str) -> None:
+    def _watch_system_theme(self) -> None:
+        if self._closing:
+            return
+        try:
+            look = system_look()
+            if windows_theme_changed(self.settings.theme, self._system_look, look):
+                previous = design.colors()
+                install("windows")
+                self.popup.retheme(previous)
+                self.picker.retheme(previous)
+                self._apply_appearance()
+                self._system_look = look
+        finally:
+            if not self._closing:
+                self.root.after(500, self._watch_system_theme)
+
+    def _apply_appearance(self) -> None:
+        mode = "light" if design.IS_LIGHT else "dark"
+        if ctk.get_appearance_mode().lower() != mode:
+            ctk.set_appearance_mode(mode)
+
+    def _set_theme(self, choice: str, previous: dict | None = None) -> None:
+        if previous is None:
+            previous = design.colors()
         self.settings.theme = choice
         self.settings.save()
         install(choice)
-        ctk.set_appearance_mode("light" if design.IS_LIGHT else "dark")
-        self.popup.retheme()
-        self.picker.retheme()
+        self.popup.retheme(previous)
+        self.picker.retheme(previous)
+        self._apply_appearance()
+        self._system_look = system_look()
 
     def _set_sounds(self, enabled: bool) -> None:
         self.settings.sounds = enabled

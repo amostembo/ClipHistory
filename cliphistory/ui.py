@@ -52,14 +52,14 @@ def _mix(start: str, end: str, amount: float) -> str:
     return f"#{channel(1):02x}{channel(3):02x}{channel(5):02x}"
 
 
-def _toggle_bitmap(amount: float, knob_x: float) -> Image.Image:
+def _toggle_bitmap(amount: float, knob_x: float, plate: str | None = None) -> Image.Image:
     """Draw the switch several times larger, then shrink it so the curves stay smooth."""
 
     scale = 8
     width = Toggle._track_w * scale
     height = Toggle._track_h * scale
     knob = Toggle._knob * scale
-    image = Image.new("RGB", (width, height), design.PANEL)
+    image = Image.new("RGB", (width, height), plate or design.PANEL)
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=_mix(design.TRACK, design.ACCENT, amount))
     left = knob_x * scale
@@ -144,11 +144,25 @@ class Toggle(ctk.CTkFrame):
         self._render()
         self._job = self.after(16, self._step)
 
+    def _plate(self) -> str:
+        try:
+            color = self.master.cget("fg_color")
+        except Exception:
+            return design.PANEL
+        if isinstance(color, (tuple, list)):
+            color = color[0]
+        if not isinstance(color, str) or color == "transparent":
+            return design.PANEL
+        return color
+
     def _render(self) -> None:
         span = (self._track_w - self._pad - self._knob) - self._pad
         amount = 0 if span <= 0 else (self._x - self._pad) / span
         amount = max(0.0, min(1.0, amount))
-        image = _toggle_bitmap(amount, self._x)
+        plate = self._plate()
+        self.configure(fg_color=plate)
+        self._face.configure(fg_color=plate)
+        image = _toggle_bitmap(amount, self._x, plate)
         self._photo = ctk.CTkImage(light_image=image, dark_image=image, size=(self._track_w, self._track_h))
         self._face.configure(image=self._photo)
 
@@ -250,42 +264,22 @@ class HistoryPopup:
         if reset_window:
             self.root.withdraw()
 
-    def retheme(self) -> None:
-        shown = self._shown
-        settings_open = self._settings_open
-        items = list(self._items)
-        shortcut = self._shortcut
-        paused = self._paused
-        query = self.search.get() if getattr(self, "search", None) is not None else ""
-        sounds = bool(self.sounds_switch.get())
-        startup = bool(self.startup_switch.get())
-        listed = list(getattr(self, "_listed", []))
-        ignored = [name for name in listed if not self._app_switches.get(name.casefold()) or not self._app_switches[name.casefold()].get()]
-        if self._slide_job is not None:
-            self.root.after_cancel(self._slide_job)
-            self._slide_job = None
-        self._settings_open = False
-        self._slide_x = 0.0
-        self._slide_target = 0.0
-        self._preview = None
-        self._preview_label = None
-        self._build(sounds, startup, listed, ignored, reset_window=False)
-        self.set_items(items)
-        self.set_shortcut(shortcut)
-        if query:
-            self.search.insert("end", query)
-            self._selected = 0
-            self._rebuild()
-        if paused:
-            self.set_paused(True)
-        if settings_open:
-            width = max(self.stage.winfo_width(), WINDOW_WIDTH)
-            self._settings_open = True
-            self._slide_x = -float(width)
-            self._slide_target = self._slide_x
-            self._place_pages()
-        if shown:
+    def retheme(self, previous: dict | None = None) -> None:
+        if not previous:
+            return
+        design.repaint(self.root, previous)
+        self.stage.configure(bg=design.PANEL)
+        self._repaint_switches(self.root)
+        self._rebuild()
+        if self._shown:
             use_dark_titlebar(int(self.root.winfo_id()), not design.IS_LIGHT)
+
+    def _repaint_switches(self, widget) -> None:
+        if isinstance(widget, Toggle):
+            widget._render()
+            return
+        for child in widget.winfo_children():
+            self._repaint_switches(child)
 
     def _build_list_page(self) -> None:
         page = self.list_page
@@ -320,6 +314,7 @@ class HistoryPopup:
             fg_color="transparent",
             cursor="xterm",
         )
+        search_icon._clip_icon = ("search", 16, MUTED)
         search_icon.grid(row=0, column=0, padx=(12, 2))
         search_icon.bind("<Button-1>", lambda _event: self._focus_search())
         self.search = ctk.CTkEntry(
@@ -341,6 +336,7 @@ class HistoryPopup:
             fg_color="transparent",
             cursor="hand2",
         )
+        self._clear_search._clip_icon = ("x", 14, MUTED)
         self._clear_search.grid(row=0, column=2, padx=(0, 12))
         self._clear_search.grid_remove()
         self._clear_search.bind("<Button-1>", lambda _event: self._clear_query())
@@ -419,37 +415,42 @@ class HistoryPopup:
 
         theme_row = ctk.CTkFrame(body, fg_color=SURFACE, corner_radius=10)
         theme_row.pack(fill="x", padx=8, pady=(0, 6))
-        ctk.CTkLabel(
+        self.theme_menu = ctk.CTkOptionMenu(
             theme_row,
+            values=["Windows", "Light", "Dark"],
+            width=168,
+            height=32,
+            corner_radius=16,
+            fg_color=SEARCH,
+            button_color=SEARCH,
+            button_hover_color=HOVER,
+            text_color=TEXT,
+            dropdown_fg_color=SURFACE,
+            dropdown_hover_color=HOVER,
+            dropdown_text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+            command=self._choose_theme,
+        )
+        self.theme_menu.pack(side="right", padx=(0, 10), pady=10)
+        self.theme_menu.set({"windows": "Windows", "light": "Light", "dark": "Dark"}[self._theme])
+        theme_text = ctk.CTkFrame(theme_row, fg_color="transparent")
+        theme_text.pack(side="left", fill="both", expand=True, padx=(12, 6), pady=8)
+        ctk.CTkLabel(
+            theme_text,
             text="Theme",
             anchor="w",
             text_color=TEXT,
             font=ctk.CTkFont(family="Segoe UI", size=13),
-        ).pack(fill="x", padx=12, pady=(8, 0))
+        ).pack(fill="x")
         ctk.CTkLabel(
-            theme_row,
+            theme_text,
             text="Windows follows the system theme. Switches use your Windows color.",
             anchor="w",
             justify="left",
             text_color=MUTED,
-            wraplength=400,
+            wraplength=230,
             font=ctk.CTkFont(family="Segoe UI", size=11),
-        ).pack(fill="x", padx=12, pady=(0, 6))
-        self.theme_picker = ctk.CTkSegmentedButton(
-            theme_row,
-            values=["Windows", "Light", "Dark"],
-            height=28,
-            font=ctk.CTkFont(family="Segoe UI", size=12),
-            fg_color=SEARCH,
-            selected_color=design.ACCENT,
-            selected_hover_color=design.ACCENT,
-            unselected_color=SEARCH,
-            unselected_hover_color=HOVER,
-            text_color=TEXT,
-        )
-        self.theme_picker.pack(fill="x", padx=12, pady=(0, 10))
-        self.theme_picker.set({"windows": "Windows", "light": "Light", "dark": "Dark"}[self._theme])
-        self.theme_picker.configure(command=self._choose_theme)
+        ).pack(fill="x")
 
         self.sounds_switch = self._switch_row(body, "Sounds", "Play a click when something is copied.", self._toggle_sounds)
         self.startup_switch = self._switch_row(
@@ -639,9 +640,10 @@ class HistoryPopup:
         choice = {"Windows": "windows", "Light": "light", "Dark": "dark"}.get(label, "windows")
         if choice == self._theme:
             return
+        previous = design.colors()
         self._theme = choice
         if self.on_theme:
-            self.root.after(1, lambda chosen=choice: self.on_theme(chosen))
+            self.on_theme(choice, previous)
 
     def _toggle_pause(self) -> None:
         if self.on_pause:

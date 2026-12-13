@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import customtkinter as ctk
 
+from cliphistory import design
 from cliphistory.design import HOVER, MUTED, PANEL, SELECTED, TRACK, WHITE, brand, mount_clip_row
 from cliphistory.win32 import clip_window_corners, foreground_hwnd, related_hwnds, take_foreground, work_area
 
@@ -53,12 +54,10 @@ class QuickPicker:
         )
         self._list.pack(fill="both", expand=True, padx=2, pady=(0, 6))
 
-    def retheme(self) -> None:
-        items = list(self._items)
-        selected = self._selected
-        self._compose()
-        self._items = items
-        self._selected = selected
+    def retheme(self, previous: dict | None = None) -> None:
+        if not previous:
+            return
+        design.repaint(self.window, previous)
         if self._shown:
             self._rebuild()
 

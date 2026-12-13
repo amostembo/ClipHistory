@@ -12,13 +12,13 @@ Copies play one of three sounds:
 - **Hard copy** for a new clip that is large (500 characters or more, or an image over 100 KB)
 - **Existing copy** when that text or image is already in the history
 
-The gear opens Settings, where you can follow the Windows theme or choose light or dark, change the shortcut, turn sounds on or off, start with Windows, pause capturing, or choose which apps are captured. Switches use your Windows accent color. Clear history and Quit ask before they run.
+The gear opens Settings, where you can follow the Windows theme or choose light or dark, change the shortcut, turn sounds on or off, start with Windows, pause capturing, or choose which apps are captured. Windows mode also follows a theme or accent change while ClipHistory is open. Switches use your Windows accent color. Clear history and Quit ask before they run.
 
 History is stored in `%APPDATA%\ClipHistory` and locked to your Windows account. Copies from password managers are skipped until you turn that app on.
 
 ## Install
 
-Download `ClipHistory-Setup-0.1.3.exe` from the [releases](https://github.com/amostembo/ClipHistory/releases) page. The setup wizard asks who to install for, then offers a folder that is already filled in: `C:\Program Files\ClipHistory` for everyone on the PC, or `%LOCALAPPDATA%\Programs\ClipHistory` for just you. A Start menu shortcut is created. A desktop icon is optional and left off unless you check it. Uninstall from Settings, Apps.
+Download `ClipHistory-Setup-0.1.4.exe` from the [releases](https://github.com/amostembo/ClipHistory/releases) page. The setup wizard asks who to install for, then offers a folder that is already filled in: `C:\Program Files\ClipHistory` for everyone on the PC, or `%LOCALAPPDATA%\Programs\ClipHistory` for just you. A Start menu shortcut is created. A desktop icon is optional and left off unless you check it. Uninstall from Settings, Apps.
 
 Windows Smart App Control blocks this download on a PC where it is turned on, including a new Windows Sandbox. The dialog has no “Run anyway” because the file is not signed by a publisher Microsoft already trusts. An installer does not change that. On the sandbox, which is thrown away when you close it, you can turn Smart App Control off under Windows Security, App & browser control, then run the setup. Leave Smart App Control on for your everyday PC.
 

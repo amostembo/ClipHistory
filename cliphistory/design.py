@@ -34,6 +34,123 @@ NAVY = ACCENT
 IS_LIGHT = False
 
 
+_COLOR_NAMES = (
+    "PANEL",
+    "SURFACE",
+    "SEARCH",
+    "TEXT",
+    "MUTED",
+    "HOVER",
+    "SELECTED",
+    "COPY",
+    "COPY_HOVER",
+    "ACCENT",
+    "DIVIDER",
+    "TRACK",
+    "WHITE",
+    "NAVY",
+)
+_PAINT = (
+    "fg_color",
+    "text_color",
+    "hover_color",
+    "placeholder_text_color",
+    "scrollbar_fg_color",
+    "scrollbar_button_color",
+    "scrollbar_button_hover_color",
+    "button_color",
+    "button_hover_color",
+    "dropdown_fg_color",
+    "dropdown_hover_color",
+    "dropdown_text_color",
+)
+
+
+def colors() -> dict:
+    return {name: globals()[name] for name in _COLOR_NAMES}
+
+
+def repaint(widget, previous: dict) -> None:
+    """Recolor an existing window. Nothing is destroyed, so the change does not flash.
+
+    Colors are read from the whole tree before any widget is changed. Light panel
+    and dark text share a hex, so writing as we walk would paint that text color
+    back onto a background that had just been updated.
+    """
+
+    mapping = {}
+    for name, old in previous.items():
+        new = globals().get(name)
+        if isinstance(old, str) and isinstance(new, str):
+            mapping[old.lower()] = new
+    planned: list[tuple] = []
+    icons: list[tuple] = []
+    _collect(widget, mapping, planned, icons)
+    for target, option, value in planned:
+        try:
+            target.configure(**{option: value})
+        except Exception:
+            pass
+    for label, name, size, color in icons:
+        label._clip_icon = (name, size, color)
+        try:
+            label.configure(image=icon(name, size, color))
+        except Exception:
+            pass
+    _sync_scroll_surfaces(widget)
+
+
+def _mapped(value, mapping: dict):
+    if isinstance(value, str):
+        return mapping.get(value.lower())
+    if isinstance(value, (tuple, list)):
+        for item in value:
+            if isinstance(item, str):
+                found = mapping.get(item.lower())
+                if found is not None:
+                    return found
+    return None
+
+
+def _unchanged(current, new: str) -> bool:
+    if isinstance(current, str):
+        return current.lower() == new.lower()
+    if isinstance(current, (tuple, list)) and current:
+        return all(isinstance(item, str) and item.lower() == new.lower() for item in current)
+    return False
+
+
+def _collect(widget, mapping: dict, planned: list, icons: list) -> None:
+    for option in (*_PAINT, "bg_color", "bg", "background", "fg"):
+        try:
+            current = widget.cget(option)
+        except Exception:
+            continue
+        new = _mapped(current, mapping)
+        if new is None or _unchanged(current, new):
+            continue
+        planned.append((widget, option, new))
+    spec = getattr(widget, "_clip_icon", None)
+    if isinstance(spec, tuple) and len(spec) == 3:
+        name, size, color = spec
+        painted = mapping.get(str(color).lower(), color)
+        icons.append((widget, name, size, painted))
+    for child in list(widget.winfo_children()):
+        _collect(child, mapping, planned, icons)
+
+
+def _sync_scroll_surfaces(widget) -> None:
+    """The settings list draws on an inner canvas that only updates with its own fg."""
+
+    if widget.__class__.__name__ == "CTkScrollableFrame":
+        try:
+            widget.configure(fg_color=widget.cget("fg_color"))
+        except Exception:
+            pass
+    for child in list(widget.winfo_children()):
+        _sync_scroll_surfaces(child)
+
+
 def use_palette(colors: dict, light: bool) -> None:
     global PANEL, SURFACE, SEARCH, TEXT, MUTED, HOVER, SELECTED, COPY, COPY_HOVER, ACCENT, DIVIDER, TRACK, WHITE, NAVY, IS_LIGHT
     PANEL = colors["PANEL"]
@@ -191,6 +308,7 @@ def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 
         fg_color="transparent",
         cursor="hand2",
     )
+    label._clip_icon = (icon_name, glyph, glyph_color)
     label.place(relx=0.5, rely=0.5, anchor="center")
     button.icon_label = label
     button.icon_name = icon_name
@@ -332,7 +450,9 @@ def mount_clip_row(parent, item: dict, photos: list, media_root, on_press, on_co
 
 def brand(parent, size: int = 16) -> ctk.CTkFrame:
     row = ctk.CTkFrame(parent, fg_color="transparent")
-    ctk.CTkLabel(row, image=icon("clipboard", 18), text="", fg_color="transparent").pack(side="left")
+    mark = ctk.CTkLabel(row, image=icon("clipboard", 18), text="", fg_color="transparent")
+    mark._clip_icon = ("clipboard", 18, TEXT)
+    mark.pack(side="left")
     rule = ctk.CTkFrame(row, width=2, height=16, fg_color="#8A8A8A")
     rule.pack(side="left", padx=10)
     rule.pack_propagate(False)
