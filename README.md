@@ -1,5 +1,7 @@
 # ClipHistory
 
+![ClipHistory window with recent clips](docs/screenshot.jpg)
+
 A Windows tray app, still in beta, that keeps your last 50 text copies and screenshots. Pinned clips stay when the list fills up.
 
 Press the shortcut (Ctrl+Shift+V until you change it) to open a short list near the cursor. Choose a clip and it is pasted into the window you were using, then moved to the top of the history. Opening the app shows the full list. Each row can paste, copy, or pin. Right-click a row to delete it, with undo, or to stop capturing from that app. Hover a screenshot for a larger preview. The window reopens where you left it.
