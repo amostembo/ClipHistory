@@ -6,7 +6,7 @@ from pathlib import Path
 import tkinter as tk
 
 import customtkinter as ctk
-from PIL import ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from cliphistory.design import (
     ACCENT,
@@ -51,6 +51,22 @@ def _mix(start: str, end: str, amount: float) -> str:
     return f"#{channel(1):02x}{channel(3):02x}{channel(5):02x}"
 
 
+def _toggle_bitmap(amount: float, knob_x: float) -> Image.Image:
+    """Draw the switch several times larger, then shrink it so the curves stay smooth."""
+
+    scale = 8
+    width = Toggle._track_w * scale
+    height = Toggle._track_h * scale
+    knob = Toggle._knob * scale
+    image = Image.new("RGB", (width, height), SURFACE)
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=_mix("#3A3A3A", ACCENT, amount))
+    left = knob_x * scale
+    top = (height - knob) / 2
+    draw.ellipse((left, top, left + knob - 1, top + knob - 1), fill="#F4F4F4")
+    return image
+
+
 def searchable(item: dict) -> str:
     if item.get("kind") == "image":
         return f"screenshot image {item.get('width', 0)}x{item.get('height', 0)}"
@@ -60,6 +76,11 @@ def searchable(item: dict) -> str:
 class Toggle(ctk.CTkFrame):
     """Pill track with a full circle that slides between off and on."""
 
+    _track_w = 44
+    _track_h = 26
+    _knob = 18
+    _pad = 4
+
     def __init__(self, master, command=None):
         super().__init__(master, fg_color="transparent", width=46, height=28)
         self.grid_propagate(False)
@@ -67,22 +88,13 @@ class Toggle(ctk.CTkFrame):
         self._command = command
         self._on = False
         self._job = None
-        self._track_w = 44
-        self._track_h = 26
-        self._knob = 18
-        self._pad = 4
+        self._photo = None
         self._x = float(self._pad)
         self._target = self._x
-        self._canvas = tk.Canvas(
-            self,
-            width=self._track_w,
-            height=self._track_h,
-            highlightthickness=0,
-            bd=0,
-            bg=SURFACE,
-        )
-        self._canvas.place(x=1, y=1)
-        self._canvas.bind("<Button-1>", self._click)
+        self._face = ctk.CTkLabel(self, text="", width=self._track_w, height=self._track_h, fg_color="transparent")
+        self._face.place(relx=0.5, rely=0.5, anchor="center")
+        self._face.bind("<Button-1>", self._click)
+        self.bind("<Button-1>", self._click)
         self._render()
 
     def get(self) -> int:
@@ -134,18 +146,9 @@ class Toggle(ctk.CTkFrame):
         span = (self._track_w - self._pad - self._knob) - self._pad
         amount = 0 if span <= 0 else (self._x - self._pad) / span
         amount = max(0.0, min(1.0, amount))
-        color = _mix("#3A3A3A", ACCENT, amount)
-        canvas = self._canvas
-        canvas.delete("all")
-        height = self._track_h
-        width = self._track_w
-        radius = height / 2
-        canvas.create_oval(0, 0, height, height, fill=color, outline=color)
-        canvas.create_oval(width - height, 0, width, height, fill=color, outline=color)
-        canvas.create_rectangle(radius, 0, width - radius, height, fill=color, outline=color)
-        diameter = self._knob
-        top = (height - diameter) / 2
-        canvas.create_oval(self._x, top, self._x + diameter, top + diameter, fill="#F4F4F4", outline="#F4F4F4")
+        image = _toggle_bitmap(amount, self._x)
+        self._photo = ctk.CTkImage(light_image=image, dark_image=image, size=(self._track_w, self._track_h))
+        self._face.configure(image=self._photo)
 
 
 class HistoryPopup:
@@ -265,7 +268,7 @@ class HistoryPopup:
         )
         self.scroll.grid(row=0, column=0, sticky="nsew")
 
-        settings = ctk.CTkFrame(self.root, fg_color=SURFACE, corner_radius=30)
+        settings = ctk.CTkFrame(self.root, fg_color=SURFACE, corner_radius=12)
         settings.grid(row=3, column=0, sticky="ew", padx=12, pady=(8, 0))
         settings.grid_columnconfigure(0, weight=1)
         settings.grid_columnconfigure(1, weight=1)
@@ -449,8 +452,13 @@ class HistoryPopup:
             self.set_startup(not enabled)
 
     def _toggle_sounds(self) -> None:
+        enabled = bool(self.sounds_switch.get())
         if self.on_sounds:
-            self.on_sounds(bool(self.sounds_switch.get()))
+            self.on_sounds(enabled)
+        if enabled:
+            from cliphistory import sounds
+
+            sounds.play(sounds.LIGHT)
 
     def _on_search(self, event) -> None:
         if event.keysym in {"Up", "Down", "Return", "Escape", "Shift_L", "Shift_R", "Control_L", "Control_R"}:
