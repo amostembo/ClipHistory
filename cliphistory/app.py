@@ -45,6 +45,7 @@ class App:
             on_pause=lambda: self.events.put(("pause", None)),
             on_clear=lambda: self.events.put(("clear", None)),
             on_quit=lambda: self.events.put(("quit", None)),
+            on_copy=self._copy_clip,
             sounds_enabled=self.settings.sounds,
             startup_enabled=self.settings.start_with_windows,
             media_root=self.store.root,
@@ -184,22 +185,29 @@ class App:
             self.store.promote(item)
             self.popup.hide()
         self.root.update_idletasks()
+        if not self._write_clip(item):
+            return
+        self.root.after(80, lambda: self._paste_into(target))
+
+    def _copy_clip(self, item: dict) -> bool:
+        return self._write_clip(item)
+
+    def _write_clip(self, item: dict) -> bool:
         if item.get("kind") == "image":
             path = self.store.resolve(item)
             if path is None:
                 print("That screenshot is no longer on disk.", file=sys.stderr)
-                return
+                return False
             with Image.open(path) as image:
                 prepared = image.copy()
             if not self.listener.write_image(prepared):
                 print("Couldn't put the screenshot on the clipboard.", file=sys.stderr)
-                return
-        else:
-            text = item.get("text") or ""
-            if not self.listener.write_text(text):
-                print("Couldn't update the clipboard.", file=sys.stderr)
-                return
-        self.root.after(80, lambda: self._paste_into(target))
+                return False
+            return True
+        if not self.listener.write_text(item.get("text") or ""):
+            print("Couldn't update the clipboard.", file=sys.stderr)
+            return False
+        return True
 
     def _paste_into(self, target: int) -> None:
         if self._closing:

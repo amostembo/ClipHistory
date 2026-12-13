@@ -158,6 +158,7 @@ def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 
         cursor="hand2",
     )
     label.place(relx=0.5, rely=0.5, anchor="center")
+    button.icon_label = label
 
     def paint(color: str) -> None:
         button.configure(fg_color=color)
@@ -181,6 +182,7 @@ def mount_clip_row(parent, item: dict, photos: list, media_root, on_press, on_co
     ctk.CTkLabel(row, image=glyph, text="", fg_color="transparent").pack(side="left", padx=(8, 8))
     button = circle_button(row, "copy", on_copy, size=30, glyph=15)
     button.pack(side="right", padx=(0, 8), pady=10)
+    row.copy_button = button
     body = ctk.CTkFrame(row, fg_color="transparent")
     body.pack(side="left", fill="both", expand=True)
     ctk.CTkLabel(

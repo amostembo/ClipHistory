@@ -161,6 +161,7 @@ class HistoryPopup:
         on_pause=None,
         on_clear=None,
         on_quit=None,
+        on_copy=None,
         sounds_enabled: bool = True,
         startup_enabled: bool = False,
         media_root: Path | None = None,
@@ -172,7 +173,9 @@ class HistoryPopup:
         self.on_pause = on_pause
         self.on_clear = on_clear
         self.on_quit = on_quit
+        self.on_copy = on_copy
         self.media_root = media_root
+        self._copied_job = None
         self._shortcut = ""
         self._paused = False
         self._items: list[dict] = []
@@ -507,6 +510,12 @@ class HistoryPopup:
             self._selected = max(0, min(self._selected, len(self._filtered) - 1))
         else:
             self._selected = 0
+        if self._copied_job is not None:
+            try:
+                self.root.after_cancel(self._copied_job)
+            except Exception:
+                pass
+            self._copied_job = None
         for child in self.scroll.winfo_children():
             child.destroy()
         self._rows = []
@@ -527,7 +536,7 @@ class HistoryPopup:
                 self._photos,
                 self.media_root,
                 on_press=lambda _event, i=index: self._choose(i),
-                on_copy=lambda i=index: self._paste_index(i),
+                on_copy=lambda i=index: self._copy_index(i),
                 on_enter=lambda _event, i=index: self._hover(i, True),
                 on_leave=lambda _event, i=index: self._hover(i, False),
                 on_double=lambda _event, i=index: self._paste_index(i),
@@ -543,6 +552,38 @@ class HistoryPopup:
     def _paste_index(self, index: int) -> None:
         self._selected = index
         self._activate()
+
+    def _copy_index(self, index: int) -> None:
+        if not self._filtered:
+            return
+        index = max(0, min(index, len(self._filtered) - 1))
+        self._selected = index
+        self._style_rows()
+        if self.on_copy and self.on_copy(self._filtered[index]) is False:
+            return
+        self._show_copied(index)
+
+    def _show_copied(self, index: int) -> None:
+        if self._copied_job is not None:
+            try:
+                self.root.after_cancel(self._copied_job)
+            except Exception:
+                pass
+            self._restore_copy_icons()
+        if 0 <= index < len(self._rows):
+            label = getattr(getattr(self._rows[index], "copy_button", None), "icon_label", None)
+            if label is not None:
+                label.configure(image=icon("check", 15))
+        self.hint.configure(text="Copied")
+        self._copied_job = self.root.after(1400, self._restore_copy_icons)
+
+    def _restore_copy_icons(self) -> None:
+        self._copied_job = None
+        for row in self._rows:
+            label = getattr(getattr(row, "copy_button", None), "icon_label", None)
+            if label is not None:
+                label.configure(image=icon("copy", 15))
+        self._refresh_hint()
 
     def _hover(self, index: int, entering: bool) -> None:
         if index == self._selected or index >= len(self._rows):
