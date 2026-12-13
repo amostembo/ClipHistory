@@ -14,6 +14,8 @@ from pathlib import Path
 
 from PIL import Image, ImageGrab
 
+Image.MAX_IMAGE_PIXELS = 20_000_000
+
 from cliphistory.store import MAX_CLIP_BYTES
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -580,7 +582,7 @@ def read_clipboard_image() -> Image.Image | None:
         grabbed = ImageGrab.grabclipboard()
     except Exception:
         return None
-    if isinstance(grabbed, Image.Image):
+    if isinstance(grabbed, Image.Image) and grabbed.width * grabbed.height <= Image.MAX_IMAGE_PIXELS:
         return grabbed
     return None
 

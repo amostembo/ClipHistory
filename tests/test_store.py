@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,17 @@ from PIL import Image
 
 from cliphistory.protect import SEAL
 from cliphistory.settings import Settings
-from cliphistory.store import DUPLICATE, IGNORED, MAX_CLIP_BYTES, MAX_ITEMS, NEW, ClipStore, read_image
+from cliphistory.store import (
+    DUPLICATE,
+    IGNORED,
+    MAX_CLIP_BYTES,
+    MAX_HISTORY_BYTES,
+    MAX_ITEMS,
+    NEW,
+    ClipStore,
+    default_path,
+    read_image,
+)
 from cliphistory.win32 import parse_hotkey
 
 
@@ -177,6 +188,37 @@ class ClipStoreTests(unittest.TestCase):
         assert opened is not None
         self.assertTrue(opened.startswith(b"\x89PNG"))
 
+    def test_a_linked_history_file_is_left_alone(self):
+        secret = Path(self.temporary.name) / "secret.txt"
+        secret.write_text("keep this", encoding="utf-8")
+        try:
+            self.path.symlink_to(secret)
+        except OSError:
+            self.skipTest("symlinks are not available")
+        store = ClipStore(self.path)
+        self.assertEqual(store.items, [])
+        store.add("new clip")
+        self.assertEqual(secret.read_text(encoding="utf-8"), "keep this")
+
+    def test_an_oversized_history_file_is_left_unread(self):
+        self.path.write_bytes(b"{" + b"x" * (MAX_HISTORY_BYTES + 1))
+        store = ClipStore(self.path)
+        self.assertEqual(store.items, [])
+        self.assertGreater(self.path.stat().st_size, MAX_HISTORY_BYTES)
+
+    def test_history_path_stays_in_a_user_folder(self):
+        previous = os.environ.get("CLIPHISTORY_PATH")
+        try:
+            os.environ["CLIPHISTORY_PATH"] = r"C:\Windows\history.json"
+            chosen = default_path()
+        finally:
+            if previous is None:
+                os.environ.pop("CLIPHISTORY_PATH", None)
+            else:
+                os.environ["CLIPHISTORY_PATH"] = previous
+        self.assertNotEqual(chosen, Path(r"C:\Windows\history.json"))
+        self.assertTrue(chosen.name == "history.json")
+
 
 class PreferenceTests(unittest.TestCase):
     def test_password_managers_are_skipped_until_the_list_is_saved(self):
@@ -193,6 +235,11 @@ class PreferenceTests(unittest.TestCase):
             self.assertFalse(kept.skips("notepad.exe"))
             self.assertFalse(kept.skips("keepass.exe"))
             self.assertTrue(kept.skips("bitwarden.exe"))
+            listed = [name.casefold() for name in kept.listed_apps]
+            self.assertIn("notepad.exe", listed)
+            self.assertIn("keepass.exe", listed)
+            kept.ignore_app("notepad.exe")
+            self.assertTrue(Settings(Path(folder) / "settings.json").skips("notepad.exe"))
             self.assertIsNone(parse_hotkey("v"))
             self.assertEqual(parse_hotkey("ctrl+shift+v")[2], "Ctrl+Shift+V")
 

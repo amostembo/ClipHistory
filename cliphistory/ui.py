@@ -167,13 +167,14 @@ class HistoryPopup:
         on_delete=None,
         on_undo=None,
         on_ignore=None,
-        on_allow=None,
+        on_app=None,
         on_hotkey=None,
         on_geometry=None,
         geometry: tuple | None = None,
         sounds_enabled: bool = True,
         startup_enabled: bool = False,
         ignored_apps: list[str] | None = None,
+        listed_apps: list[str] | None = None,
         media_root: Path | None = None,
     ):
         self.root = root
@@ -188,7 +189,7 @@ class HistoryPopup:
         self.on_delete = on_delete
         self.on_undo = on_undo
         self.on_ignore = on_ignore
-        self.on_allow = on_allow
+        self.on_app = on_app
         self.on_hotkey = on_hotkey
         self.on_geometry = on_geometry
         self._geometry = geometry
@@ -214,9 +215,10 @@ class HistoryPopup:
         self._slide_x = 0.0
         self._slide_target = 0.0
         self._slide_job = None
-        self._build(sounds_enabled, startup_enabled, ignored_apps or [])
+        shown = listed_apps if listed_apps is not None else ignored_apps
+        self._build(sounds_enabled, startup_enabled, shown or [], ignored_apps or [])
 
-    def _build(self, sounds_enabled: bool, startup_enabled: bool, ignored_apps: list[str]) -> None:
+    def _build(self, sounds_enabled: bool, startup_enabled: bool, listed_apps: list[str], ignored_apps: list[str]) -> None:
         ctk.set_appearance_mode("dark")
         self.root.title("ClipHistory")
         self.root.configure(fg_color=PANEL)
@@ -234,7 +236,7 @@ class HistoryPopup:
         self._list_id = self.stage.create_window(0, 0, window=self.list_page, anchor="nw")
         self._settings_id = self.stage.create_window(0, 0, window=self.settings_page, anchor="nw")
         self._build_list_page()
-        self._build_settings_page(sounds_enabled, startup_enabled, ignored_apps)
+        self._build_settings_page(sounds_enabled, startup_enabled, listed_apps, ignored_apps)
         self.root.bind("<Configure>", self._on_configure)
         self.root.after(30, self._place_pages)
         self.root.withdraw()
@@ -340,7 +342,7 @@ class HistoryPopup:
             command=self._undo,
         )
 
-    def _build_settings_page(self, sounds_enabled: bool, startup_enabled: bool, ignored_apps: list[str]) -> None:
+    def _build_settings_page(self, sounds_enabled: bool, startup_enabled: bool, listed_apps: list[str], ignored_apps: list[str]) -> None:
         page = self.settings_page
         page.grid_columnconfigure(0, weight=1)
         page.grid_rowconfigure(1, weight=1)
@@ -404,14 +406,14 @@ class HistoryPopup:
 
         ctk.CTkLabel(
             body,
-            text="Skipped apps",
+            text="Apps",
             anchor="w",
             text_color=TEXT,
             font=ctk.CTkFont(family="Segoe UI", size=13),
         ).pack(fill="x", padx=20, pady=(8, 0))
         ctk.CTkLabel(
             body,
-            text="These apps are not captured. Right-click a clip to skip another one.",
+            text="On captures from that app. Off skips it. Right-click a clip to add another.",
             anchor="w",
             justify="left",
             text_color=MUTED,
@@ -420,12 +422,34 @@ class HistoryPopup:
         ).pack(fill="x", padx=20, pady=(0, 6))
         self._skipped = ctk.CTkFrame(body, fg_color="transparent")
         self._skipped.pack(fill="x")
-        self.set_ignored(ignored_apps)
+        self.set_apps(listed_apps, ignored_apps)
 
-        clear = self._option_row(body, "Clear history", "Remove every clip. Pinned clips go too.")
-        self._bind_click(clear, self._ask_clear)
-        self._quit_row = self._option_row(body, "Quit", "Close ClipHistory, including the tray icon.")
-        self._bind_click(self._quit_row, self._ask_quit)
+        actions = ctk.CTkFrame(body, fg_color="transparent")
+        actions.pack(fill="x", padx=12, pady=(14, 2))
+        ctk.CTkButton(
+            actions,
+            text="Clear history",
+            width=120,
+            height=32,
+            corner_radius=16,
+            fg_color="transparent",
+            hover_color=HOVER,
+            text_color=MUTED,
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+            command=self._ask_clear,
+        ).pack(side="left")
+        ctk.CTkButton(
+            actions,
+            text="Quit",
+            width=72,
+            height=32,
+            corner_radius=16,
+            fg_color="transparent",
+            hover_color="#3A2A2A",
+            text_color="#E7B2B2",
+            font=ctk.CTkFont(family="Segoe UI", size=13),
+            command=self._ask_quit,
+        ).pack(side="right")
 
         self._clear_notice = self._warning(
             body,
@@ -535,54 +559,49 @@ class HistoryPopup:
         if self.on_pause:
             self.on_pause()
 
-    def set_ignored(self, names: list[str]) -> None:
-        self._ignored = [name for name in names if isinstance(name, str) and name.strip()]
+    def set_apps(self, listed: list[str], ignored: list[str]) -> None:
+        skipped = {name.casefold() for name in ignored if isinstance(name, str)}
+        self._listed = [name for name in listed if isinstance(name, str) and name.strip()]
+        self._app_switches: dict[str, Toggle] = {}
         for child in self._skipped.winfo_children():
             child.destroy()
-        if not self._ignored:
+        if not self._listed:
             ctk.CTkLabel(
                 self._skipped,
-                text="No apps are skipped.",
+                text="Right-click a clip to add an app.",
                 anchor="w",
                 text_color=MUTED,
                 font=ctk.CTkFont(family="Segoe UI", size=12),
             ).pack(fill="x", padx=20, pady=(0, 8))
             return
-        for name in self._ignored:
-            row = ctk.CTkFrame(self._skipped, fg_color=SURFACE, corner_radius=10)
-            row.pack(fill="x", padx=8, pady=(0, 4))
+        for name in self._listed:
+            row = ctk.CTkFrame(self._skipped, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=0)
             ctk.CTkLabel(
                 row,
                 text=app_label(name),
                 anchor="w",
                 text_color=TEXT,
                 font=ctk.CTkFont(family="Segoe UI", size=13),
-            ).pack(side="left", padx=(12, 8), pady=6)
+            ).pack(side="left", padx=(8, 8), pady=4)
             ctk.CTkLabel(
                 row,
                 text=name,
                 anchor="w",
                 text_color=MUTED,
                 font=ctk.CTkFont(family="Segoe UI", size=11),
-            ).pack(side="left", pady=6)
-            ctk.CTkButton(
-                row,
-                text="Allow",
-                width=64,
-                height=24,
-                corner_radius=12,
-                fg_color=SEARCH,
-                hover_color=HOVER,
-                text_color=TEXT,
-                font=ctk.CTkFont(family="Segoe UI", size=12),
-                command=lambda exe=name: self._allow(exe),
-            ).pack(side="right", padx=(0, 8), pady=5)
+            ).pack(side="left", pady=4)
+            switch = Toggle(row, command=lambda exe=name: self._toggle_app(exe))
+            if name.casefold() not in skipped:
+                switch.select()
+            switch.pack(side="right", padx=(0, 4), pady=2)
+            self._app_switches[name.casefold()] = switch
 
-    def _allow(self, exe: str) -> None:
-        if self.on_allow:
-            self.on_allow(exe)
-            return
-        self.set_ignored([name for name in self._ignored if name.casefold() != exe.casefold()])
+    def _toggle_app(self, exe: str) -> None:
+        switch = self._app_switches.get(exe.casefold())
+        capture = bool(switch.get()) if switch is not None else False
+        if self.on_app:
+            self.on_app(exe, capture)
 
     def _warning(self, parent, message: str, stay: str, stay_command, act: str, act_command) -> ctk.CTkFrame:
         notice = ctk.CTkFrame(parent, fg_color="#3A2A2A", corner_radius=10)
@@ -633,7 +652,7 @@ class HistoryPopup:
 
     def _ask_clear(self) -> None:
         self._cancel_quit()
-        self._clear_notice.pack(fill="x", padx=8, pady=(0, 6), before=self._quit_row)
+        self._clear_notice.pack(fill="x", padx=8, pady=(8, 6), before=self._settings_anchor)
         self._reveal(self._clear_notice)
 
     def _cancel_clear(self) -> None:

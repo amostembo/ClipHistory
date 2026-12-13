@@ -53,13 +53,14 @@ class App:
             on_delete=self._delete_clip,
             on_undo=self._undo_delete,
             on_ignore=self._ignore_app,
-            on_allow=self._allow_app,
+            on_app=self._set_app_capture,
             on_hotkey=self._set_hotkey,
             on_geometry=self._save_geometry,
             geometry=self._saved_geometry(),
             sounds_enabled=self.settings.sounds,
             startup_enabled=self.settings.start_with_windows,
             ignored_apps=self.settings.ignored_apps,
+            listed_apps=self.settings.listed_apps,
             media_root=self.store.root,
         )
         self.picker = QuickPicker(self.root, on_paste=self._paste_from_picker, media_root=self.store.root)
@@ -264,11 +265,13 @@ class App:
 
     def _ignore_app(self, exe: str) -> None:
         self.settings.ignore_app(exe)
-        self.popup.set_ignored(self.settings.ignored_apps)
+        self.popup.set_apps(self.settings.listed_apps, self.settings.ignored_apps)
 
-    def _allow_app(self, exe: str) -> None:
-        self.settings.allow_app(exe)
-        self.popup.set_ignored(self.settings.ignored_apps)
+    def _set_app_capture(self, exe: str, capture: bool) -> None:
+        if capture:
+            self.settings.allow_app(exe)
+        else:
+            self.settings.ignore_app(exe)
 
     def _set_hotkey(self, spec: str) -> None:
         self.settings.hotkey = spec.strip().lower()

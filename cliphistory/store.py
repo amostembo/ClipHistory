@@ -21,14 +21,48 @@ MAX_IMAGE_BYTES = 12 * 1024 * 1024
 NEW = "new"
 DUPLICATE = "duplicate"
 IGNORED = "ignored"
+MAX_HISTORY_BYTES = 16 * 1024 * 1024
 
 
 def default_path() -> Path:
     override = os.environ.get("CLIPHISTORY_PATH")
-    if override:
+    if override and _under_user_folder(Path(override)):
         return Path(override)
     appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
     return Path(appdata) / "ClipHistory" / "history.json"
+
+
+def safe_replace(path: Path, payload: bytes) -> None:
+    """Write a normal file. A link is left untouched so the bytes cannot land somewhere else."""
+
+    if path.is_symlink():
+        raise OSError("That file is not usable")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    if temporary.is_symlink():
+        temporary.unlink()
+    temporary.write_bytes(payload)
+    if path.is_symlink():
+        temporary.unlink(missing_ok=True)
+        raise OSError("That file is not usable")
+    temporary.replace(path)
+
+
+def _under_user_folder(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        root = os.environ.get(key)
+        if not root:
+            continue
+        try:
+            resolved.relative_to(Path(root).resolve())
+            return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 class ClipStore:
@@ -151,6 +185,9 @@ class ClipStore:
     def load(self) -> None:
         raw = b""
         try:
+            if self.path.is_symlink() or self.path.stat().st_size > MAX_HISTORY_BYTES:
+                self.items = []
+                return
             raw = self.path.read_bytes()
         except OSError:
             raw = b""
@@ -181,11 +218,10 @@ class ClipStore:
         self._seal_images()
 
     def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.is_symlink():
+            return
         payload = json.dumps({"items": self.items}, ensure_ascii=False, indent=2).encode("utf-8")
-        temporary = self.path.with_suffix(".json.tmp")
-        temporary.write_bytes(seal(payload))
-        temporary.replace(self.path)
+        safe_replace(self.path, seal(payload))
 
     def _add_image_bytes(self, payload: bytes, width: int, height: int, source: str | None = None, exe: str | None = None) -> str:
         digest = hashlib.sha256(payload).hexdigest()
@@ -298,9 +334,7 @@ class ClipStore:
                 continue
             if not raw.startswith(_PNG_MAGIC):
                 continue
-            temporary = path.with_suffix(".png.tmp")
-            temporary.write_bytes(seal(raw))
-            temporary.replace(path)
+            safe_replace(path, seal(raw))
 
 
 def read_image(root: Path, relative) -> bytes | None:
@@ -352,6 +386,8 @@ def _parse_item(item) -> dict | None:
         return parsed
     text = item.get("text")
     if not isinstance(text, str) or not text.strip():
+        return None
+    if len(text.encode("utf-8")) > MAX_CLIP_BYTES:
         return None
     try:
         size = int(item.get("bytes", len(text.encode("utf-8"))))

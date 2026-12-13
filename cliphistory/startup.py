@@ -48,7 +48,7 @@ def apply_startup(enabled: bool, shortcut: Path | None = None) -> None:
         ]
     )
     completed = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", script],
+        [_powershell(), "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True,
         text=True,
         creationflags=CREATE_NO_WINDOW,
@@ -57,6 +57,14 @@ def apply_startup(enabled: bool, shortcut: Path | None = None) -> None:
     if completed.returncode != 0 or not destination.exists():
         detail = (completed.stderr or completed.stdout or "").strip()
         raise OSError(detail or "Could not create the startup shortcut")
+
+
+def _powershell() -> str:
+    system = os.environ.get("SystemRoot", r"C:\Windows")
+    candidate = Path(system) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if candidate.is_file():
+        return str(candidate)
+    return "powershell"
 
 
 def _ps_quote(value: str) -> str:

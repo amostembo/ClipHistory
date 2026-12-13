@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont
 
+Image.MAX_IMAGE_PIXELS = 20_000_000
+
 from cliphistory.store import read_image
 
 PANEL = "#2C2C2C"
@@ -338,8 +340,10 @@ def _open_image(item: dict, media_root) -> Image.Image | None:
         return None
     try:
         with Image.open(io.BytesIO(payload)) as image:
+            if image.width * image.height > Image.MAX_IMAGE_PIXELS:
+                return None
             return image.convert("RGBA")
-    except OSError:
+    except (OSError, Image.DecompressionBombError):
         return None
 
 

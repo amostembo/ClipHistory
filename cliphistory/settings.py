@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from cliphistory.store import default_path
+from cliphistory.store import default_path, safe_replace
 from cliphistory.win32 import parse_hotkey
 
 DEFAULT_HOTKEY = "ctrl+shift+v"
@@ -33,6 +33,7 @@ class Settings:
         self.start_with_windows = False
         self.hotkey = DEFAULT_HOTKEY
         self.ignored_apps = list(DEFAULT_IGNORED)
+        self.listed_apps = list(DEFAULT_IGNORED)
         self.window_x: int | None = None
         self.window_y: int | None = None
         self.window_width: int | None = None
@@ -46,20 +47,35 @@ class Settings:
         return any(name.casefold() == folded for name in self.ignored_apps)
 
     def ignore_app(self, exe: str) -> None:
-        if not isinstance(exe, str) or not exe.strip() or self.skips(exe):
+        name = _exe_name(exe)
+        if name is None:
             return
-        self.ignored_apps.append(exe.strip())
-        self.save()
+        changed = self._remember(name)
+        if not self.skips(name):
+            self.ignored_apps.append(name)
+            changed = True
+        if changed:
+            self.save()
 
     def allow_app(self, exe: str) -> None:
-        if not isinstance(exe, str) or not exe.strip():
+        name = _exe_name(exe)
+        if name is None:
             return
-        folded = exe.strip().casefold()
-        kept = [name for name in self.ignored_apps if name.casefold() != folded]
-        if len(kept) == len(self.ignored_apps):
-            return
-        self.ignored_apps = kept
-        self.save()
+        changed = self._remember(name)
+        folded = name.casefold()
+        kept = [item for item in self.ignored_apps if item.casefold() != folded]
+        if len(kept) != len(self.ignored_apps):
+            self.ignored_apps = kept
+            changed = True
+        if changed:
+            self.save()
+
+    def _remember(self, exe: str) -> bool:
+        folded = exe.casefold()
+        if any(name.casefold() == folded for name in self.listed_apps):
+            return False
+        self.listed_apps.append(exe)
+        return True
 
     def load(self) -> None:
         try:
@@ -77,11 +93,11 @@ class Settings:
             self.hotkey = hotkey.strip().lower()
         ignored = data.get("ignored_apps")
         if isinstance(ignored, list):
-            names = []
-            for name in ignored:
-                if isinstance(name, str) and name.strip():
-                    names.append(name.strip())
-            self.ignored_apps = names
+            self.ignored_apps = _exe_names(ignored)
+        listed = data.get("listed_apps")
+        if isinstance(listed, list):
+            self.listed_apps = _exe_names(listed)
+        self.listed_apps = _exe_names([*DEFAULT_IGNORED, *self.listed_apps, *self.ignored_apps])
         self.window_x = _whole(data.get("window_x"))
         self.window_y = _whole(data.get("window_y"))
         self.window_width = _whole(data.get("window_width"))
@@ -94,14 +110,41 @@ class Settings:
             "start_with_windows": self.start_with_windows,
             "hotkey": self.hotkey,
             "ignored_apps": self.ignored_apps,
+            "listed_apps": self.listed_apps,
             "window_x": self.window_x,
             "window_y": self.window_y,
             "window_width": self.window_width,
             "window_height": self.window_height,
         }
-        temporary = self.path.with_suffix(".json.tmp")
-        temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        temporary.replace(self.path)
+        if self.path.is_symlink():
+            raise OSError("That file is not usable")
+        safe_replace(self.path, json.dumps(payload, indent=2).encode("utf-8"))
+
+
+def _exe_name(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    name = Path(value.replace("\\", "/")).name.strip()
+    if not name or name in {".", ".."} or any(character in name for character in "\r\n\x00"):
+        return None
+    if len(name) > 120:
+        return None
+    return name
+
+
+def _exe_names(values) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        name = _exe_name(value)
+        if name is None:
+            continue
+        folded = name.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        names.append(name)
+    return names
 
 
 def _whole(value) -> int | None:

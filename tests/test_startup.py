@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cliphistory.startup import apply_startup, launch_target
+from cliphistory.startup import _powershell, apply_startup, launch_target
 
 
 class StartupTests(unittest.TestCase):
@@ -10,6 +10,7 @@ class StartupTests(unittest.TestCase):
         _target, arguments, workdir = launch_target()
         self.assertIn("--background", arguments)
         self.assertTrue(Path(workdir).exists())
+        self.assertTrue(_powershell().lower().endswith("powershell.exe"))
 
     def test_shortcut_can_be_created_and_removed(self):
         with tempfile.TemporaryDirectory() as folder:
