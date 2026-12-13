@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import tkinter as tk
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -71,15 +72,19 @@ def clip_title(item: dict, limit: int = 64) -> str:
 def clip_subtitle(item: dict) -> str:
     copied = f"Copied {format_clock(float(item.get('created') or time.time()))}"
     kind = clip_kind(item)
-    if kind == "image":
-        return f"Image · {copied}"
+    parts = ["Image" if kind == "image" else "URL" if kind == "url" else "Text"]
     if kind == "url":
         first = (item.get("text") or "").strip().split()[0]
         host = urlparse(first).netloc.removeprefix("www.")
         if host:
-            return f"URL · {host} · {copied}"
-        return f"URL · {copied}"
-    return f"Text · {copied}"
+            parts.append(host)
+    if item.get("pinned"):
+        parts.append("Pinned")
+    source = item.get("source")
+    if isinstance(source, str) and source.strip():
+        parts.append(source.strip())
+    parts.append(copied)
+    return " · ".join(parts)
 
 
 def _asset(name: str) -> Path:
@@ -137,7 +142,7 @@ def icon(name: str, size: int, color: str = TEXT) -> ctk.CTkImage:
     return cached
 
 
-def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 15) -> ctk.CTkFrame:
+def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 15, tip: str = "", glyph_color: str = TEXT) -> ctk.CTkFrame:
     button = ctk.CTkFrame(
         parent,
         width=size,
@@ -151,7 +156,7 @@ def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 
     label = ctk.CTkLabel(
         button,
         text="",
-        image=icon(icon_name, glyph),
+        image=icon(icon_name, glyph, glyph_color),
         width=glyph,
         height=glyph,
         fg_color="transparent",
@@ -159,6 +164,8 @@ def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 
     )
     label.place(relx=0.5, rely=0.5, anchor="center")
     button.icon_label = label
+    button.icon_name = icon_name
+    button.glyph_color = glyph_color
 
     def paint(color: str) -> None:
         button.configure(fg_color=color)
@@ -171,18 +178,92 @@ def circle_button(parent, icon_name: str, command, size: int = 30, glyph: int = 
         widget.bind("<Enter>", lambda _event: paint(COPY_HOVER))
         widget.bind("<Leave>", lambda _event: paint(COPY))
         widget.bind("<Button-1>", click)
+    if tip:
+        _attach_tip(button, label, tip)
     return button
 
 
-def mount_clip_row(parent, item: dict, photos: list, media_root, on_press, on_copy, on_enter=None, on_leave=None, on_double=None, title_limit: int = 64) -> ctk.CTkFrame:
+def _attach_tip(button, label, text: str) -> None:
+    state: dict = {"tip": None, "job": None}
+
+    def hide(_event=None) -> None:
+        job = state.get("job")
+        if job is not None:
+            try:
+                button.after_cancel(job)
+            except Exception:
+                pass
+            state["job"] = None
+        tip = state.get("tip")
+        if tip is not None:
+            try:
+                tip.destroy()
+            except Exception:
+                pass
+            state["tip"] = None
+
+    def show(_event=None) -> None:
+        hide()
+        state["job"] = button.after(400, place)
+
+    def place() -> None:
+        state["job"] = None
+        tip = tk.Toplevel(button)
+        tip.overrideredirect(True)
+        try:
+            tip.attributes("-topmost", True)
+        except Exception:
+            pass
+        tk.Label(
+            tip,
+            text=text,
+            bg="#1A1A1A",
+            fg="#F3F3F3",
+            font=("Segoe UI", 9),
+            padx=8,
+            pady=3,
+        ).pack()
+        tip.update_idletasks()
+        x = button.winfo_rootx() + button.winfo_width() // 2 - tip.winfo_width() // 2
+        y = button.winfo_rooty() - tip.winfo_height() - 6
+        tip.geometry(f"+{max(8, x)}+{max(8, y)}")
+        state["tip"] = tip
+
+    for widget in (button, label):
+        widget.bind("<Enter>", show, add="+")
+        widget.bind("<Leave>", hide, add="+")
+        widget.bind("<Button-1>", hide, add="+")
+
+
+def mount_clip_row(parent, item: dict, photos: list, media_root, on_press, on_copy, on_enter=None, on_leave=None, on_double=None, on_paste=None, on_pin=None, on_menu=None, title_limit: int = 64, copy_tip: str = "Copy") -> ctk.CTkFrame:
     row = ctk.CTkFrame(parent, fg_color=PANEL, corner_radius=6, height=50)
     row.pack(fill="x", padx=4, pady=0)
     row.pack_propagate(False)
     glyph = _row_glyph(item, media_root, photos)
     ctk.CTkLabel(row, image=glyph, text="", fg_color="transparent").pack(side="left", padx=(8, 8))
-    button = circle_button(row, "copy", on_copy, size=30, glyph=15)
+    pinned = bool(item.get("pinned"))
+    button = circle_button(row, "copy", on_copy, size=30, glyph=15, tip=copy_tip)
     button.pack(side="right", padx=(0, 8), pady=10)
     row.copy_button = button
+    actions = [button]
+    if on_paste is not None:
+        paste = circle_button(row, "clipboard-paste", on_paste, size=30, glyph=15, tip="Paste")
+        paste.pack(side="right", padx=(0, 4), pady=10)
+        row.paste_button = paste
+        actions.append(paste)
+    if on_pin is not None:
+        pin = circle_button(
+            row,
+            "pin",
+            on_pin,
+            size=30,
+            glyph=15,
+            tip="Unpin" if pinned else "Pin",
+            glyph_color=ACCENT if pinned else TEXT,
+        )
+        pin.pack(side="right", padx=(0, 4), pady=10)
+        row.pin_button = pin
+        actions.append(pin)
     body = ctk.CTkFrame(row, fg_color="transparent")
     body.pack(side="left", fill="both", expand=True)
     ctk.CTkLabel(
@@ -207,10 +288,12 @@ def mount_clip_row(parent, item: dict, photos: list, media_root, on_press, on_co
             target.bind("<Enter>", on_enter)
         if on_leave is not None:
             target.bind("<Leave>", on_leave)
-        if target is not button:
+        if target not in actions:
             target.bind("<Button-1>", on_press)
             if on_double is not None:
                 target.bind("<Double-Button-1>", on_double)
+            if on_menu is not None:
+                target.bind("<Button-3>", lambda _event: on_menu())
             for child in target.winfo_children():
                 bind_tree(child)
 

@@ -35,6 +35,8 @@ class App:
         self._drain_job = None
         self._paste_target = 0
         self._last_hotkey = 0.0
+        self._undo: tuple[dict, int] | None = None
+        self._undo_job = None
         self.root = ctk.CTk()
         self.root.withdraw()
         self.popup = HistoryPopup(
@@ -46,6 +48,13 @@ class App:
             on_clear=lambda: self.events.put(("clear", None)),
             on_quit=lambda: self.events.put(("quit", None)),
             on_copy=self._copy_clip,
+            on_pin=self._pin_clip,
+            on_delete=self._delete_clip,
+            on_undo=self._undo_delete,
+            on_ignore=self._ignore_app,
+            on_hotkey=self._set_hotkey,
+            on_geometry=self._save_geometry,
+            geometry=self._saved_geometry(),
             sounds_enabled=self.settings.sounds,
             startup_enabled=self.settings.start_with_windows,
             media_root=self.store.root,
@@ -60,6 +69,7 @@ class App:
         )
 
     def run(self, background: bool = False) -> int:
+        self.listener.use_hotkey(self.settings.hotkey)
         self.listener.start()
         if self.listener.error:
             print(self.listener.error, file=sys.stderr)
@@ -120,12 +130,19 @@ class App:
         if kind == "show":
             self._show(int(payload or 0) or foreground_hwnd())
             return
+        if kind == "hotkey-changed":
+            label = str(payload or "")
+            self.popup.set_shortcut(label)
+            self._note_hotkey(label)
+            self._refresh_title()
+            return
         if kind == "pause":
             self.paused = not self.paused
             self._refresh_title()
             self.popup.set_paused(self.paused)
             return
         if kind == "clear":
+            self._finish_undo(discard=True)
             self.store.clear()
             if self.popup.visible:
                 self.popup.set_items(self.store.items)
@@ -134,16 +151,21 @@ class App:
             self._quit()
 
     def _capture(self, payload, play_sound: bool) -> None:
-        if payload is None:
+        kind, text, image, source, exe = _describe(payload)
+        if kind is None or self.settings.skips(exe):
             return
-        if isinstance(payload, str):
-            status = self.store.add(payload)
-            heavy = sounds.is_heavy_text(payload)
-        elif isinstance(payload, dict) and payload.get("kind") == "image":
-            status = self.store.add_image_bytes(payload["png"], payload["width"], payload["height"])
-            heavy = sounds.is_heavy_image(payload["png"])
+        if kind == "text":
+            status = self.store.add(text or "", source=source, exe=exe)
+            heavy = sounds.is_heavy_text(text or "")
         else:
-            return
+            status = self.store.add_image_bytes(
+                image["png"],
+                image["width"],
+                image["height"],
+                source=source,
+                exe=exe,
+            )
+            heavy = sounds.is_heavy_image(image["png"])
         if play_sound and self.settings.sounds:
             sound = sounds.clip_sound(status, heavy=heavy)
             if sound:
@@ -191,6 +213,78 @@ class App:
 
     def _copy_clip(self, item: dict) -> bool:
         return self._write_clip(item)
+
+    def _pin_clip(self, item: dict, pinned: bool) -> None:
+        self.store.set_pinned(item, pinned)
+        self._refresh_open_lists()
+
+    def _delete_clip(self, item: dict) -> None:
+        found = self.store.remove(item)
+        if found is None:
+            return
+        removed, index = found
+        self._finish_undo(discard=True)
+        self._undo = (removed, index)
+        self._undo_job = self.root.after(4000, lambda: self._finish_undo(discard=True))
+        self._refresh_open_lists()
+        self.popup.show_deleted()
+
+    def _undo_delete(self) -> None:
+        if self._undo is None:
+            return
+        item, index = self._undo
+        self._finish_undo(discard=False)
+        self.store.restore(item, index)
+        self._refresh_open_lists()
+        self.popup.clear_status()
+
+    def _finish_undo(self, discard: bool) -> None:
+        pending = self._undo
+        self._undo = None
+        if self._undo_job is not None:
+            try:
+                self.root.after_cancel(self._undo_job)
+            except Exception:
+                pass
+            self._undo_job = None
+        if pending is not None and discard:
+            self.store.forget(pending[0])
+            self.popup.clear_status()
+
+    def _ignore_app(self, exe: str) -> None:
+        self.settings.ignore_app(exe)
+
+    def _set_hotkey(self, spec: str) -> None:
+        self.settings.hotkey = spec.strip().lower()
+        self.settings.save()
+        self.listener.use_hotkey(self.settings.hotkey)
+
+    def _note_hotkey(self, label: str) -> None:
+        from cliphistory.win32 import parse_hotkey
+
+        parsed = parse_hotkey(self.settings.hotkey)
+        wanted = parsed[2] if parsed else ""
+        if label and wanted and label.casefold() != wanted.casefold():
+            self.popup.hint.configure(text="That shortcut is already in use")
+
+    def _saved_geometry(self) -> tuple | None:
+        settings = self.settings
+        values = (settings.window_x, settings.window_y, settings.window_width, settings.window_height)
+        if any(value is None for value in values):
+            return None
+        return values
+
+    def _save_geometry(self, x: int, y: int, width: int, height: int) -> None:
+        self.settings.window_x = x
+        self.settings.window_y = y
+        self.settings.window_width = width
+        self.settings.window_height = height
+        self.settings.save()
+
+    def _refresh_open_lists(self) -> None:
+        if self.popup.visible:
+            self.popup.set_items(self.store.items)
+        self.picker.set_items(self.store.items)
 
     def _write_clip(self, item: dict) -> bool:
         if item.get("kind") == "image":
@@ -251,6 +345,7 @@ class App:
 
     def _shutdown(self) -> None:
         self._closing = True
+        self._finish_undo(discard=True)
         if self._drain_job is not None:
             try:
                 self.root.after_cancel(self._drain_job)
@@ -269,3 +364,17 @@ class App:
 
 def run(background: bool = False) -> int:
     return App().run(background=background)
+
+
+def _describe(payload):
+    if isinstance(payload, str):
+        return "text", payload, None, None, None
+    if not isinstance(payload, dict):
+        return None, None, None, None, None
+    source = payload.get("source") if isinstance(payload.get("source"), str) else None
+    exe = payload.get("exe") if isinstance(payload.get("exe"), str) else None
+    if payload.get("kind") == "image" and isinstance(payload.get("png"), (bytes, bytearray)):
+        return "image", None, payload, source, exe
+    if isinstance(payload.get("text"), str):
+        return "text", payload.get("text"), None, source, exe
+    return None, None, None, None, None

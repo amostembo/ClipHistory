@@ -26,8 +26,9 @@ from cliphistory.design import (
     icon,
     mount_clip_row,
     preview_line,
+    _open_image,
 )
-from cliphistory.win32 import use_dark_titlebar
+from cliphistory.win32 import parse_hotkey, use_dark_titlebar
 
 BG = PANEL
 CARD = PANEL
@@ -68,9 +69,10 @@ def _toggle_bitmap(amount: float, knob_x: float) -> Image.Image:
 
 
 def searchable(item: dict) -> str:
+    source = item.get("source") or ""
     if item.get("kind") == "image":
-        return f"screenshot image {item.get('width', 0)}x{item.get('height', 0)}"
-    return item.get("text") or ""
+        return f"screenshot image {item.get('width', 0)}x{item.get('height', 0)} {source}"
+    return f"{item.get('text') or ''} {source}"
 
 
 class Toggle(ctk.CTkFrame):
@@ -162,6 +164,13 @@ class HistoryPopup:
         on_clear=None,
         on_quit=None,
         on_copy=None,
+        on_pin=None,
+        on_delete=None,
+        on_undo=None,
+        on_ignore=None,
+        on_hotkey=None,
+        on_geometry=None,
+        geometry: tuple | None = None,
         sounds_enabled: bool = True,
         startup_enabled: bool = False,
         media_root: Path | None = None,
@@ -174,8 +183,22 @@ class HistoryPopup:
         self.on_clear = on_clear
         self.on_quit = on_quit
         self.on_copy = on_copy
+        self.on_pin = on_pin
+        self.on_delete = on_delete
+        self.on_undo = on_undo
+        self.on_ignore = on_ignore
+        self.on_hotkey = on_hotkey
+        self.on_geometry = on_geometry
+        self._geometry = geometry
         self.media_root = media_root
         self._copied_job = None
+        self._status = ""
+        self._capturing_keys = False
+        self._preview = None
+        self._preview_label = None
+        self._preview_photo = None
+        self._preview_job = None
+        self._geometry_job = None
         self._shortcut = ""
         self._paused = False
         self._items: list[dict] = []
@@ -281,15 +304,59 @@ class HistoryPopup:
             self.startup_switch.select()
         if sounds_enabled:
             self.sounds_switch.select()
+        shortcut = ctk.CTkFrame(settings, fg_color="transparent")
+        shortcut.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 2))
+        ctk.CTkLabel(
+            shortcut,
+            text="Shortcut",
+            anchor="w",
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+        ).pack(side="left")
+        self.shortcut_button = ctk.CTkButton(
+            shortcut,
+            text="Ctrl+Shift+V",
+            width=128,
+            height=28,
+            corner_radius=14,
+            fg_color=SEARCH,
+            hover_color=HOVER,
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=self._arm_shortcut,
+        )
+        self.shortcut_button.pack(side="right")
+        ctk.CTkLabel(
+            settings,
+            text="Password managers are skipped. Right-click a clip for more.",
+            text_color=MUTED,
+            anchor="w",
+            font=ctk.CTkFont(family="Segoe UI", size=11),
+        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=12, pady=(0, 10))
 
+        footer = ctk.CTkFrame(self.root, fg_color="transparent")
+        footer.grid(row=4, column=0, sticky="ew", padx=14, pady=(2, 8))
         self.hint = ctk.CTkLabel(
-            self.root,
+            footer,
             text="Enter pastes. Esc hides the window.",
             text_color=MUTED,
             anchor="w",
             font=ctk.CTkFont(family="Segoe UI", size=12),
         )
-        self.hint.grid(row=4, column=0, sticky="ew", padx=14, pady=(2, 8))
+        self.hint.pack(side="left")
+        self.undo_button = ctk.CTkButton(
+            footer,
+            text="Undo",
+            width=64,
+            height=24,
+            corner_radius=12,
+            fg_color=SEARCH,
+            hover_color=HOVER,
+            text_color=TEXT,
+            font=ctk.CTkFont(family="Segoe UI", size=12),
+            command=self._undo,
+        )
+        self.root.bind("<Configure>", self._on_configure)
         self.root.withdraw()
 
     def _focus_search(self) -> None:
@@ -297,7 +364,28 @@ class HistoryPopup:
 
     def set_shortcut(self, label: str) -> None:
         self._shortcut = label or ""
+        self._capturing_keys = False
+        if self._shortcut:
+            self.shortcut_button.configure(text=self._shortcut)
         self._refresh_hint()
+
+    def show_deleted(self) -> None:
+        self._status = "Deleted"
+        self.hint.configure(text="Deleted")
+        self.undo_button.pack(side="left", padx=(8, 0))
+
+    def clear_status(self) -> None:
+        self._status = ""
+        self.undo_button.pack_forget()
+        self._refresh_hint()
+
+    def _undo(self) -> None:
+        if self.on_undo:
+            self.on_undo()
+
+    def _arm_shortcut(self) -> None:
+        self._capturing_keys = True
+        self.shortcut_button.configure(text="Press shortcut")
 
     def set_paused(self, paused: bool) -> None:
         self._paused = paused
@@ -311,6 +399,9 @@ class HistoryPopup:
             self.root.title("ClipHistory")
 
     def _refresh_hint(self) -> None:
+        if self._status:
+            self.hint.configure(text=self._status)
+            return
         count = len(self._items)
         noun = "clip" if count == 1 else "clips"
         if self._shortcut:
@@ -406,7 +497,7 @@ class HistoryPopup:
         self.search.delete(0, "end")
         self._rebuild()
         if not self._placed:
-            self._center()
+            self._restore_geometry()
             self._placed = True
         self._shown = True
         self.root.deiconify()
@@ -418,12 +509,49 @@ class HistoryPopup:
         self.root.after(250, lambda: self.root.attributes("-topmost", False))
 
     def hide(self) -> None:
+        self._hide_preview()
+        self._store_geometry()
         self._shown = False
         self.root.withdraw()
 
     def set_items(self, items: list[dict]) -> None:
         self._items = list(items)
         self._rebuild()
+
+    def _restore_geometry(self) -> None:
+        saved = self._geometry
+        if not saved or any(value is None for value in saved):
+            self._center()
+            return
+        x, y, width, height = saved
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        on_screen = -20 <= x <= screen_w - 80 and -20 <= y <= screen_h - 80
+        if width < 400 or height < 420 or not on_screen:
+            self._center()
+            return
+        self.root.geometry(f"{int(width)}x{int(height)}+{int(x)}+{int(y)}")
+
+    def _on_configure(self, event) -> None:
+        if event.widget is not self.root or not self._shown:
+            return
+        if self._geometry_job is not None:
+            try:
+                self.root.after_cancel(self._geometry_job)
+            except Exception:
+                pass
+        self._geometry_job = self.root.after(400, self._store_geometry)
+
+    def _store_geometry(self) -> None:
+        self._geometry_job = None
+        if not self._shown or not self.on_geometry:
+            return
+        self.on_geometry(
+            int(self.root.winfo_x()),
+            int(self.root.winfo_y()),
+            int(self.root.winfo_width()),
+            int(self.root.winfo_height()),
+        )
 
     def _center(self) -> None:
         self.root.update_idletasks()
@@ -471,6 +599,8 @@ class HistoryPopup:
         self.search.focus_set()
 
     def _on_key(self, event):
+        if self._capturing_keys:
+            return self._capture_shortcut(event)
         if event.keysym == "Escape":
             self.hide()
             return "break"
@@ -537,10 +667,13 @@ class HistoryPopup:
                 self.media_root,
                 on_press=lambda _event, i=index: self._choose(i),
                 on_copy=lambda i=index: self._copy_index(i),
+                on_paste=lambda i=index: self._paste_index(i),
+                on_pin=lambda i=index: self._pin_index(i),
+                on_menu=lambda i=index: self._open_row_menu(i),
                 on_enter=lambda _event, i=index: self._hover(i, True),
                 on_leave=lambda _event, i=index: self._hover(i, False),
                 on_double=lambda _event, i=index: self._paste_index(i),
-                title_limit=56,
+                title_limit=36,
             )
             self._rows.append(row)
         self._style_rows()
@@ -550,8 +683,80 @@ class HistoryPopup:
         self._style_rows()
 
     def _paste_index(self, index: int) -> None:
+        self._hide_preview()
         self._selected = index
         self._activate()
+
+    def _pin_index(self, index: int) -> None:
+        if not self._filtered or not self.on_pin:
+            return
+        index = max(0, min(index, len(self._filtered) - 1))
+        item = self._filtered[index]
+        self.on_pin(item, not bool(item.get("pinned")))
+
+    def _delete_index(self, index: int) -> None:
+        if not self._filtered or not self.on_delete:
+            return
+        index = max(0, min(index, len(self._filtered) - 1))
+        self._hide_preview()
+        self.on_delete(self._filtered[index])
+
+    def _open_row_menu(self, index: int) -> None:
+        if not self._filtered:
+            return
+        index = max(0, min(index, len(self._filtered) - 1))
+        item = self._filtered[index]
+        menu = tk.Menu(
+            self.root,
+            tearoff=0,
+            bg="#2A2A2A",
+            fg=TEXT,
+            activebackground="#3A3A3A",
+            activeforeground=TEXT,
+            bd=0,
+            relief="flat",
+            font=("Segoe UI", 10),
+        )
+        menu.add_command(
+            label="Unpin" if item.get("pinned") else "Pin",
+            command=lambda: self._pin_index(index),
+        )
+        menu.add_command(label="Delete", command=lambda: self._delete_index(index))
+        exe = item.get("exe")
+        source = item.get("source") or exe
+        if exe and self.on_ignore:
+            menu.add_command(
+                label=f"Don't capture from {source}",
+                command=lambda name=exe: self.on_ignore(name),
+            )
+        menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        menu.grab_release()
+
+    def _capture_shortcut(self, event):
+        if event.keysym in {"Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"}:
+            return "break"
+        if event.keysym == "Escape":
+            self._capturing_keys = False
+            self.shortcut_button.configure(text=self._shortcut or "Ctrl+Shift+V")
+            return "break"
+        parts = []
+        if event.state & 0x4:
+            parts.append("ctrl")
+        if event.state & 0x1:
+            parts.append("shift")
+        if event.state & 0x20000:
+            parts.append("alt")
+        key = event.keysym.lower()
+        if not parts:
+            return "break"
+        spec = "+".join(parts + [key])
+        parsed = parse_hotkey(spec)
+        if parsed is None:
+            return "break"
+        self.set_shortcut(parsed[2])
+        if self.on_hotkey:
+            self.on_hotkey(spec)
+        return "break"
 
     def _copy_index(self, index: int) -> None:
         if not self._filtered:
@@ -574,11 +779,14 @@ class HistoryPopup:
             label = getattr(getattr(self._rows[index], "copy_button", None), "icon_label", None)
             if label is not None:
                 label.configure(image=icon("check", 15))
+        self._status = "Copied"
         self.hint.configure(text="Copied")
         self._copied_job = self.root.after(1400, self._restore_copy_icons)
 
     def _restore_copy_icons(self) -> None:
         self._copied_job = None
+        if self._status == "Copied":
+            self._status = ""
         for row in self._rows:
             label = getattr(getattr(row, "copy_button", None), "icon_label", None)
             if label is not None:
@@ -586,9 +794,64 @@ class HistoryPopup:
         self._refresh_hint()
 
     def _hover(self, index: int, entering: bool) -> None:
+        if entering:
+            self._schedule_preview(index)
+        else:
+            self._hide_preview()
         if index == self._selected or index >= len(self._rows):
             return
         self._rows[index].configure(fg_color=HOVER if entering else PANEL)
+
+    def _schedule_preview(self, index: int) -> None:
+        self._hide_preview()
+        if index >= len(self._filtered) or self._filtered[index].get("kind") != "image":
+            return
+        self._preview_job = self.root.after(280, lambda i=index: self._open_preview(i))
+
+    def _hide_preview(self) -> None:
+        if self._preview_job is not None:
+            try:
+                self.root.after_cancel(self._preview_job)
+            except Exception:
+                pass
+            self._preview_job = None
+        if self._preview is not None:
+            try:
+                self._preview.withdraw()
+            except Exception:
+                pass
+
+    def _open_preview(self, index: int) -> None:
+        self._preview_job = None
+        if not self._shown or index >= len(self._filtered):
+            return
+        image = _open_image(self._filtered[index], self.media_root)
+        if image is None:
+            return
+        fitted = image.copy()
+        fitted.thumbnail((320, 240))
+        self._preview_photo = ctk.CTkImage(light_image=fitted, dark_image=fitted, size=(fitted.width, fitted.height))
+        if self._preview is None:
+            self._preview = ctk.CTkToplevel(self.root)
+            self._preview.withdraw()
+            self._preview.overrideredirect(True)
+            self._preview.configure(fg_color=SURFACE, corner_radius=12)
+            try:
+                self._preview.attributes("-topmost", True)
+            except Exception:
+                pass
+            self._preview_label = ctk.CTkLabel(self._preview, text="", fg_color="transparent")
+            self._preview_label.pack(padx=8, pady=8)
+        self._preview_label.configure(image=self._preview_photo)
+        self._preview.update_idletasks()
+        x = self.root.winfo_rootx() + self.root.winfo_width() + 8
+        y = self.root.winfo_rooty() + 72
+        screen_w = self.root.winfo_screenwidth()
+        if x + fitted.width + 24 > screen_w:
+            x = max(8, self.root.winfo_rootx() - fitted.width - 24)
+        self._preview.geometry(f"+{x}+{y}")
+        self._preview.deiconify()
+        self._preview.lift()
 
     def _style_rows(self) -> None:
         for index, row in enumerate(self._rows):

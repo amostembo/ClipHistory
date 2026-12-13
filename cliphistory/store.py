@@ -39,7 +39,7 @@ class ClipStore:
     def root(self) -> Path:
         return self.path.parent
 
-    def add(self, text: str) -> str:
+    def add(self, text: str, source: str | None = None, exe: str | None = None) -> str:
         if not isinstance(text, str) or not text.strip():
             return IGNORED
         encoded = text.encode("utf-8")
@@ -47,22 +47,24 @@ class ClipStore:
             return IGNORED
         existing = self._index_of(lambda item: item.get("kind") != "image" and item.get("text") == text)
         if existing == 0:
+            self._apply_origin(self.items[0], source, exe)
+            self.save()
             return DUPLICATE
         now = float(self._clock())
+        previous = None
         removed = []
         if existing is not None:
-            removed.append(self.items.pop(existing))
-        self.items.insert(
-            0,
-            {
-                "kind": "text",
-                "text": text,
-                "created": now,
-                "bytes": len(encoded),
-            },
-        )
-        removed.extend(self.items[MAX_ITEMS:])
-        del self.items[MAX_ITEMS:]
+            previous = self.items.pop(existing)
+            removed.append(previous)
+        item = {
+            "kind": "text",
+            "text": text,
+            "created": now,
+            "bytes": len(encoded),
+        }
+        item.update(self._origin(previous, source, exe))
+        self.items.insert(0, item)
+        removed.extend(self._trim())
         self._cleanup_files(removed)
         self.save()
         return DUPLICATE if existing is not None else NEW
@@ -76,10 +78,10 @@ class ClipStore:
             return IGNORED
         return self._add_image_bytes(payload, prepared.width, prepared.height)
 
-    def add_image_bytes(self, payload: bytes, width: int, height: int) -> str:
+    def add_image_bytes(self, payload: bytes, width: int, height: int, source: str | None = None, exe: str | None = None) -> str:
         if not payload or len(payload) > MAX_IMAGE_BYTES:
             return IGNORED
-        return self._add_image_bytes(payload, width, height)
+        return self._add_image_bytes(payload, width, height, source, exe)
 
     def promote(self, item: dict) -> None:
         """Move a chosen clip to the front and mark it as the most recent."""
@@ -114,6 +116,36 @@ class ClipStore:
         self._cleanup_files(removed)
         self.save()
 
+    def remove(self, item: dict) -> tuple[dict, int] | None:
+        """Drop one clip. The image file stays until forget(), so delete can be undone."""
+
+        index = self._index_of_item(item)
+        if index is None:
+            return None
+        removed = self.items.pop(index)
+        self.save()
+        return removed, index
+
+    def restore(self, item: dict, index: int) -> None:
+        index = max(0, min(index, len(self.items)))
+        self.items.insert(index, item)
+        removed = self._trim()
+        self._cleanup_files(removed)
+        self.save()
+
+    def forget(self, item: dict) -> None:
+        self._cleanup_files([item])
+
+    def set_pinned(self, item: dict, pinned: bool) -> None:
+        index = self._index_of_item(item)
+        if index is None:
+            return
+        if pinned:
+            self.items[index]["pinned"] = True
+        else:
+            self.items[index].pop("pinned", None)
+        self.save()
+
     def load(self) -> None:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
@@ -129,7 +161,11 @@ class ClipStore:
             parsed = _parse_item(item)
             if parsed is not None:
                 cleaned.append(parsed)
-        self.items = cleaned[:MAX_ITEMS]
+        self.items = cleaned
+        removed = self._trim()
+        if removed:
+            self._cleanup_files(removed)
+            self.save()
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,10 +177,12 @@ class ClipStore:
         )
         temporary.replace(self.path)
 
-    def _add_image_bytes(self, payload: bytes, width: int, height: int) -> str:
+    def _add_image_bytes(self, payload: bytes, width: int, height: int, source: str | None = None, exe: str | None = None) -> str:
         digest = hashlib.sha256(payload).hexdigest()
         existing = self._index_of(lambda item: item.get("kind") == "image" and item.get("hash") == digest)
         if existing == 0:
+            self._apply_origin(self.items[0], source, exe)
+            self.save()
             return DUPLICATE
         relative = f"images/{digest}.png"
         folder = self.root / "images"
@@ -153,26 +191,68 @@ class ClipStore:
         if not destination.exists():
             destination.write_bytes(payload)
         now = float(self._clock())
+        previous = None
         removed = []
         if existing is not None:
-            removed.append(self.items.pop(existing))
-        self.items.insert(
-            0,
-            {
-                "kind": "image",
-                "file": relative,
-                "hash": digest,
-                "width": int(width),
-                "height": int(height),
-                "bytes": len(payload),
-                "created": now,
-            },
-        )
-        removed.extend(self.items[MAX_ITEMS:])
-        del self.items[MAX_ITEMS:]
+            previous = self.items.pop(existing)
+            removed.append(previous)
+        item = {
+            "kind": "image",
+            "file": relative,
+            "hash": digest,
+            "width": int(width),
+            "height": int(height),
+            "bytes": len(payload),
+            "created": now,
+        }
+        item.update(self._origin(previous, source, exe))
+        self.items.insert(0, item)
+        removed.extend(self._trim())
         self._cleanup_files(removed)
         self.save()
         return DUPLICATE if existing is not None else NEW
+
+    def _trim(self) -> list[dict]:
+        removed = []
+        while len(self.items) > MAX_ITEMS:
+            index = self._oldest_unpinned_index()
+            if index is None:
+                index = len(self.items) - 1
+            removed.append(self.items.pop(index))
+        return removed
+
+    def _oldest_unpinned_index(self) -> int | None:
+        for index in range(len(self.items) - 1, -1, -1):
+            if not self.items[index].get("pinned"):
+                return index
+        return None
+
+    def _index_of_item(self, item: dict) -> int | None:
+        if item.get("kind") == "image":
+            digest = item.get("hash")
+            return self._index_of(lambda existing: existing.get("kind") == "image" and existing.get("hash") == digest)
+        text = item.get("text")
+        return self._index_of(lambda existing: existing.get("kind") != "image" and existing.get("text") == text)
+
+    def _origin(self, previous: dict | None, source: str | None, exe: str | None) -> dict:
+        meta: dict = {}
+        if previous and previous.get("pinned"):
+            meta["pinned"] = True
+        chosen_source = _clean_label(source) or _clean_label((previous or {}).get("source"))
+        chosen_exe = _clean_label(exe) or _clean_label((previous or {}).get("exe"))
+        if chosen_source:
+            meta["source"] = chosen_source
+        if chosen_exe:
+            meta["exe"] = chosen_exe
+        return meta
+
+    def _apply_origin(self, item: dict, source: str | None, exe: str | None) -> None:
+        source_label = _clean_label(source)
+        exe_label = _clean_label(exe)
+        if source_label:
+            item["source"] = source_label
+        if exe_label:
+            item["exe"] = exe_label
 
     def _index_of(self, predicate) -> int | None:
         for index, item in enumerate(self.items):
@@ -211,7 +291,7 @@ def _parse_item(item) -> dict | None:
             size = int(item.get("bytes", 0))
         except (TypeError, ValueError):
             return None
-        return {
+        parsed = {
             "kind": "image",
             "file": relative,
             "hash": digest,
@@ -220,6 +300,8 @@ def _parse_item(item) -> dict | None:
             "bytes": size,
             "created": created,
         }
+        parsed.update(_extras(item))
+        return parsed
     text = item.get("text")
     if not isinstance(text, str) or not text.strip():
         return None
@@ -227,7 +309,31 @@ def _parse_item(item) -> dict | None:
         size = int(item.get("bytes", len(text.encode("utf-8"))))
     except (TypeError, ValueError):
         size = len(text.encode("utf-8"))
-    return {"kind": "text", "text": text, "created": created, "bytes": size}
+    parsed = {"kind": "text", "text": text, "created": created, "bytes": size}
+    parsed.update(_extras(item))
+    return parsed
+
+
+def _extras(item: dict) -> dict:
+    extra: dict = {}
+    if item.get("pinned") is True:
+        extra["pinned"] = True
+    source = _clean_label(item.get("source"))
+    exe = _clean_label(item.get("exe"))
+    if source:
+        extra["source"] = source
+    if exe:
+        extra["exe"] = exe
+    return extra
+
+
+def _clean_label(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = " ".join(value.split())
+    if not cleaned:
+        return None
+    return cleaned[:80]
 
 
 def _fit_image(image):

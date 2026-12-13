@@ -1,8 +1,8 @@
 # ClipHistory
 
-A Windows tray app that keeps your last 50 text copies and screenshots.
+A Windows tray app, still in beta, that keeps your last 50 text copies and screenshots. Pinned clips stay when the list fills up.
 
-Press **Ctrl+Shift+V** (or **Ctrl+Alt+V** if something else already owns the first shortcut) to open a short list near the cursor. Choose a clip and it is pasted into the window you were using, then moved to the top of the history. Opening the app shows the full list, with search, sounds, and start-with-Windows.
+Press the shortcut (Ctrl+Shift+V until you change it) to open a short list near the cursor. Choose a clip and it is pasted into the window you were using, then moved to the top of the history. Opening the app shows the full list. Each row can paste, copy, or pin. Right-click a row to delete it, with undo, or to stop capturing from that app. Hover a screenshot for a larger preview. The window reopens where you left it.
 
 Copies play one of three sounds:
 
@@ -12,11 +12,11 @@ Copies play one of three sounds:
 
 Sounds can be turned off in the window. The same window can pause capture, clear history, or quit.
 
-History is stored in `%APPDATA%\ClipHistory`.
+History is stored in `%APPDATA%\ClipHistory`. Copies from password managers are skipped.
 
 ## Install
 
-Download `ClipHistory-Setup-1.0.2.exe` from the [releases](https://github.com/amostembo/ClipHistory/releases) page. The setup wizard asks who to install for, then offers a folder that is already filled in: `C:\Program Files\ClipHistory` for everyone on the PC, or `%LOCALAPPDATA%\Programs\ClipHistory` for just you. A Start menu shortcut is created. A desktop icon is optional and left off unless you check it. Uninstall from Settings, Apps.
+Download `ClipHistory-Setup-0.1.0.exe` from the [releases](https://github.com/amostembo/ClipHistory/releases) page. The setup wizard asks who to install for, then offers a folder that is already filled in: `C:\Program Files\ClipHistory` for everyone on the PC, or `%LOCALAPPDATA%\Programs\ClipHistory` for just you. A Start menu shortcut is created. A desktop icon is optional and left off unless you check it. Uninstall from Settings, Apps.
 
 Windows Smart App Control blocks this download on a PC where it is turned on, including a new Windows Sandbox. The dialog has no “Run anyway” because the file is not signed by a publisher Microsoft already trusts. An installer does not change that. On the sandbox, which is thrown away when you close it, you can turn Smart App Control off under Windows Security, App & browser control, then run the setup. Leave Smart App Control on for your everyday PC.
 

@@ -21,6 +21,8 @@ class PopupTests(unittest.TestCase):
             {"kind": "text", "text": "https://en.wikipedia.org/wiki/Mac_OS_X_Tiger", "created": created}
         )
         self.assertEqual(url_line, "URL · en.wikipedia.org · Copied 4:19 PM")
+        sourced = clip_subtitle({"kind": "text", "text": "hello", "created": created, "source": "Chrome", "pinned": True})
+        self.assertEqual(sourced, "Text · Pinned · Chrome · Copied 4:19 PM")
 
         chosen: list[dict] = []
         root = ctk.CTk()

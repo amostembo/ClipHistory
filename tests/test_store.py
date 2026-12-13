@@ -4,7 +4,9 @@ from pathlib import Path
 
 from PIL import Image
 
+from cliphistory.settings import Settings
 from cliphistory.store import DUPLICATE, IGNORED, MAX_CLIP_BYTES, MAX_ITEMS, NEW, ClipStore
+from cliphistory.win32 import parse_hotkey
 
 
 class ClipStoreTests(unittest.TestCase):
@@ -86,6 +88,51 @@ class ClipStoreTests(unittest.TestCase):
         reloaded = ClipStore(self.path)
         self.assertEqual(reloaded.items[0]["hash"], self.store.items[0]["hash"])
         self.assertIsNotNone(reloaded.resolve(reloaded.items[0]))
+
+    def test_pinned_clip_is_kept_when_the_list_fills_up(self):
+        self.store.add("keep me")
+        self.store.set_pinned(self.store.items[0], True)
+        for index in range(MAX_ITEMS):
+            self.store.add(f"newer-{index}")
+        texts = [item["text"] for item in self.store.items]
+        self.assertEqual(len(texts), MAX_ITEMS)
+        self.assertIn("keep me", texts)
+        self.assertTrue(next(item["pinned"] for item in self.store.items if item["text"] == "keep me"))
+
+    def test_delete_can_be_restored_and_then_forgotten(self):
+        self.store.add("one", source="Notepad", exe="notepad.exe")
+        self.store.add("two")
+        removed, index = self.store.remove(self.store.items[1])
+        self.assertEqual(removed["text"], "one")
+        self.assertEqual(index, 1)
+        self.assertEqual([item["text"] for item in self.store.items], ["two"])
+        self.store.restore(removed, index)
+        self.assertEqual(self.store.items[1]["source"], "Notepad")
+        self.assertEqual(self.store.items[1]["exe"], "notepad.exe")
+        reloaded = ClipStore(self.path)
+        self.assertEqual(reloaded.items[1]["source"], "Notepad")
+
+    def test_duplicate_keeps_a_pin(self):
+        self.store.add("a")
+        self.store.set_pinned(self.store.items[0], True)
+        self.store.add("b")
+        self.assertEqual(self.store.add("a", source="Chrome", exe="chrome.exe"), DUPLICATE)
+        self.assertEqual(self.store.items[0]["text"], "a")
+        self.assertTrue(self.store.items[0]["pinned"])
+        self.assertEqual(self.store.items[0]["source"], "Chrome")
+
+
+class PreferenceTests(unittest.TestCase):
+    def test_password_managers_are_skipped_until_the_list_is_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            settings = Settings(Path(folder) / "settings.json")
+            self.assertTrue(settings.skips("KeePass.exe"))
+            self.assertFalse(settings.skips("notepad.exe"))
+            settings.ignore_app("notepad.exe")
+            reloaded = Settings(Path(folder) / "settings.json")
+            self.assertTrue(reloaded.skips("notepad.exe"))
+            self.assertIsNone(parse_hotkey("v"))
+            self.assertEqual(parse_hotkey("ctrl+shift+v")[2], "Ctrl+Shift+V")
 
 
 if __name__ == "__main__":

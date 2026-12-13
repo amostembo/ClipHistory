@@ -104,6 +104,7 @@ class QuickPicker:
                 self.media_root,
                 on_press=lambda _event, i=index: self._paste_index(i),
                 on_copy=lambda i=index: self._paste_index(i),
+                copy_tip="Paste",
                 on_enter=lambda _event, i=index: self._hover(i, True),
                 on_leave=lambda _event, i=index: self._hover(i, False),
                 title_limit=52,

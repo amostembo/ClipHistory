@@ -38,7 +38,7 @@ class ClipboardWin32Tests(unittest.TestCase):
         other = f"cliphistory-other-{uuid.uuid4().hex}"
         self.assertTrue(self.listener.write_text(own))
         time.sleep(0.35)
-        self.assertNotIn(own, [payload for kind, payload in self._drain() if kind == "clipboard"])
+        self.assertNotIn(own, [_clip_text(payload) for kind, payload in self._drain() if kind == "clipboard"])
         self.assertTrue(write_clipboard_text(other))
         self.assertEqual(self._wait_for_text(other), other)
 
@@ -93,9 +93,17 @@ class ClipboardWin32Tests(unittest.TestCase):
                 kind, payload = self.events.get(timeout=0.2)
             except queue.Empty:
                 continue
-            if kind == "clipboard" and payload == text:
-                return payload
+            if kind == "clipboard" and _clip_text(payload) == text:
+                return text
         self.fail(f"clipboard listener did not report {text!r}")
+
+
+def _clip_text(payload):
+    if isinstance(payload, str):
+        return payload
+    if isinstance(payload, dict):
+        return payload.get("text")
+    return None
 
 
 if __name__ == "__main__":

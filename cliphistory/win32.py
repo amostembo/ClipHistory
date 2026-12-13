@@ -10,6 +10,7 @@ import threading
 import time
 import traceback
 from ctypes import wintypes
+from pathlib import Path
 
 from PIL import Image, ImageGrab
 
@@ -27,6 +28,7 @@ WM_CLOSE = 0x0010
 WM_DESTROY = 0x0002
 WM_CLIPBOARDUPDATE = 0x031D
 WM_HOTKEY = 0x0312
+WM_REBIND_HOTKEY = 0x8000 + 1
 
 MOD_ALT = 0x0001
 MOD_SHIFT = 0x0004
@@ -235,6 +237,15 @@ def _configure_prototypes() -> None:
     kernel32.CreateMutexW.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.GetCurrentThreadId.argtypes = []
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
     kernel32.SetLastError.argtypes = [wintypes.DWORD]
@@ -281,6 +292,132 @@ def _hwnd(value: int | None) -> wintypes.HWND:
 
 def foreground_hwnd() -> int:
     return int(user32.GetForegroundWindow() or 0)
+
+
+_APP_NAMES = {
+    "chrome.exe": "Chrome",
+    "msedge.exe": "Edge",
+    "firefox.exe": "Firefox",
+    "brave.exe": "Brave",
+    "opera.exe": "Opera",
+    "explorer.exe": "File Explorer",
+    "notepad.exe": "Notepad",
+    "code.exe": "VS Code",
+    "windowsterminal.exe": "Terminal",
+    "cmd.exe": "Command Prompt",
+    "powershell.exe": "PowerShell",
+    "pwsh.exe": "PowerShell",
+    "winword.exe": "Word",
+    "excel.exe": "Excel",
+    "powerpnt.exe": "PowerPoint",
+    "outlook.exe": "Outlook",
+    "slack.exe": "Slack",
+    "discord.exe": "Discord",
+    "telegram.exe": "Telegram",
+    "spotify.exe": "Spotify",
+}
+
+
+def foreground_source() -> dict | None:
+    """Name the app that currently has the keyboard, which is usually the one that copied."""
+
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return None
+    handle = kernel32.OpenProcess(0x1000, False, pid.value)
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(32768)
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return None
+        exe = Path(buffer.value).name
+    finally:
+        kernel32.CloseHandle(handle)
+    if not exe:
+        return None
+    return {"exe": exe, "name": _friendly_app(exe)}
+
+
+def _with_source(payload: dict) -> dict:
+    source = foreground_source()
+    if source:
+        payload["source"] = source["name"]
+        payload["exe"] = source["exe"]
+    return payload
+
+
+def _friendly_app(exe: str) -> str:
+    known = _APP_NAMES.get(exe.casefold())
+    if known:
+        return known
+    stem = Path(exe).stem.replace("_", " ").replace("-", " ").strip()
+    return stem[:1].upper() + stem[1:] if stem else exe
+
+
+def parse_hotkey(spec: str) -> tuple[int, int, str] | None:
+    """Turn 'ctrl+shift+v' into modifiers, a virtual key, and a display label."""
+
+    parts = [part for part in spec.replace(" ", "").lower().split("+") if part]
+    if len(parts) < 2:
+        return None
+    names = {"ctrl": MOD_CONTROL, "control": MOD_CONTROL, "shift": MOD_SHIFT, "alt": MOD_ALT}
+    modifiers = 0
+    for part in parts[:-1]:
+        if part not in names:
+            return None
+        modifiers |= names[part]
+    if not modifiers:
+        return None
+    vk = _virtual_key(parts[-1])
+    if vk is None:
+        return None
+    return modifiers, vk, _hotkey_label(parts)
+
+
+def _hotkey_label(parts: list[str]) -> str:
+    words = {"ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt"}
+    label = []
+    for part in parts:
+        if part in words:
+            label.append(words[part])
+        elif len(part) == 1:
+            label.append(part.upper())
+        else:
+            label.append(part[:1].upper() + part[1:])
+    return "+".join(label)
+
+
+def _virtual_key(name: str) -> int | None:
+    if len(name) == 1 and name.isalnum():
+        return ord(name.upper())
+    if name.startswith("f") and name[1:].isdigit():
+        number = int(name[1:])
+        if 1 <= number <= 12:
+            return 0x70 + number - 1
+    special = {
+        "space": 0x20,
+        "tab": 0x09,
+        "return": 0x0D,
+        "enter": 0x0D,
+        "left": 0x25,
+        "up": 0x26,
+        "right": 0x27,
+        "down": 0x28,
+        "delete": 0x2E,
+        "backspace": 0x08,
+        "home": 0x24,
+        "end": 0x23,
+        "prior": 0x21,
+        "next": 0x22,
+        "insert": 0x2D,
+    }
+    return special.get(name)
 
 
 def take_foreground(hwnd: int) -> None:
@@ -581,6 +718,7 @@ class ClipboardListener:
         self.hotkey_ok = False
         self.hotkey_error = 0
         self.hotkey_label = ""
+        self.requested_hotkey = "ctrl+shift+v"
         self.error: str | None = None
         self._hwnd = 0
         self._ready = threading.Event()
@@ -613,6 +751,13 @@ class ClipboardListener:
             user32.PostMessageW(_hwnd(self._hwnd), WM_CLOSE, 0, 0)
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
+
+    def use_hotkey(self, spec: str) -> None:
+        if parse_hotkey(spec) is None:
+            return
+        self.requested_hotkey = spec.strip().lower()
+        if self._hwnd and not self._stopped:
+            user32.PostMessageW(_hwnd(self._hwnd), WM_REBIND_HOTKEY, 0, 0)
 
     def read_text(self) -> str | None:
         with self._clip_lock:
@@ -731,25 +876,33 @@ class ClipboardListener:
         self._hwnd = int(hwnd)
         if not user32.AddClipboardFormatListener(hwnd):
             raise ctypes.WinError(ctypes.get_last_error())
-        self._register_hotkey(hwnd)
+        self._register_hotkey(hwnd, announce=False)
         self._ready.set()
 
-    def _register_hotkey(self, hwnd) -> None:
-        # Ctrl+Shift+V is the shortcut. If another app already owns it, use Ctrl+Alt+V.
-        candidates = (
-            (MOD_CONTROL | MOD_SHIFT, "Ctrl+Shift+V"),
-            (MOD_CONTROL | MOD_ALT, "Ctrl+Alt+V"),
-        )
-        for modifiers, label in candidates:
-            if self._try_hotkey(hwnd, modifiers | MOD_NOREPEAT) or self._try_hotkey(hwnd, modifiers):
+    def _register_hotkey(self, hwnd, announce: bool) -> None:
+        user32.UnregisterHotKey(hwnd, HOTKEY_ID)
+        candidates = []
+        requested = parse_hotkey(self.requested_hotkey)
+        if requested is not None:
+            candidates.append(requested)
+        for spec in ("ctrl+shift+v", "ctrl+alt+v"):
+            parsed = parse_hotkey(spec)
+            if parsed is not None and parsed[:2] not in {item[:2] for item in candidates}:
+                candidates.append(parsed)
+        for modifiers, vk, label in candidates:
+            if self._try_hotkey(hwnd, modifiers | MOD_NOREPEAT, vk) or self._try_hotkey(hwnd, modifiers, vk):
                 self.hotkey_ok = True
                 self.hotkey_label = label
+                if announce:
+                    self.events.put(("hotkey-changed", label))
                 return
         self.hotkey_ok = False
         self.hotkey_label = ""
+        if announce:
+            self.events.put(("hotkey-changed", ""))
 
-    def _try_hotkey(self, hwnd, modifiers: int) -> bool:
-        if user32.RegisterHotKey(hwnd, HOTKEY_ID, modifiers, VK_V):
+    def _try_hotkey(self, hwnd, modifiers: int, vk: int) -> bool:
+        if user32.RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk):
             return True
         self.hotkey_error = ctypes.get_last_error()
         if self.hotkey_error == ERROR_HOTKEY_ALREADY_REGISTERED:
@@ -772,6 +925,9 @@ class ClipboardListener:
                 return 0
             if msg == WM_HOTKEY:
                 self.events.put(("hotkey", foreground_hwnd()))
+                return 0
+            if msg == WM_REBIND_HOTKEY:
+                self._register_hotkey(hwnd, announce=True)
                 return 0
             if msg == WM_CLOSE:
                 self._teardown(hwnd)
@@ -800,7 +956,7 @@ class ClipboardListener:
                 elif status == "text" and isinstance(text, str) and text.strip():
                     if self._suppressed(text) or len(text.encode("utf-8")) > MAX_CLIP_BYTES:
                         return
-                    self.events.put(("clipboard", text))
+                    self.events.put(("clipboard", _with_source({"kind": "text", "text": text})))
                     return
                 else:
                     image = read_clipboard_image()
@@ -809,7 +965,7 @@ class ClipboardListener:
                     payload = image_payload(image)
                     if self._suppressed(payload["hash"]):
                         return
-                    self.events.put(("clipboard", payload))
+                    self.events.put(("clipboard", _with_source(payload)))
                     return
             time.sleep(0.02)
 
