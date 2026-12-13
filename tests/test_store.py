@@ -1,0 +1,92 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+from cliphistory.store import DUPLICATE, IGNORED, MAX_CLIP_BYTES, MAX_ITEMS, NEW, ClipStore
+
+
+class ClipStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.path = Path(self.temporary.name) / "history.json"
+        self.clock = iter(range(1, 1000))
+        self.store = ClipStore(self.path, clock=lambda: next(self.clock))
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def test_dedupe_moves_existing_clip_to_the_top(self):
+        self.assertEqual(self.store.add("a"), NEW)
+        self.store.add("b")
+        self.store.add("c")
+        self.assertEqual(self.store.add("a"), DUPLICATE)
+        self.assertEqual([item["text"] for item in self.store.items], ["a", "c", "b"])
+        self.assertEqual(self.store.items[0]["created"], 4)
+        self.assertEqual(self.store.add("a"), DUPLICATE)
+        self.assertEqual(len(self.store.items), 3)
+        self.assertEqual(self.store.items[0]["created"], 4)
+
+    def test_fifty_first_clip_drops_the_oldest(self):
+        for index in range(MAX_ITEMS + 1):
+            self.store.add(f"clip-{index}")
+        texts = [item["text"] for item in self.store.items]
+        self.assertEqual(len(texts), MAX_ITEMS)
+        self.assertEqual(texts[0], f"clip-{MAX_ITEMS}")
+        self.assertNotIn("clip-0", texts)
+        self.assertIn("clip-1", texts)
+
+    def test_blank_text_is_rejected(self):
+        for value in ("", "   ", "\n\t", None):
+            self.assertEqual(self.store.add(value), IGNORED)
+        self.assertEqual(self.store.items, [])
+        self.assertFalse(self.path.exists())
+
+    def test_oversized_text_is_rejected(self):
+        self.assertEqual(self.store.add("x" * (MAX_CLIP_BYTES + 1)), IGNORED)
+        self.assertEqual(self.store.items, [])
+        self.assertEqual(self.store.add("x" * MAX_CLIP_BYTES), NEW)
+        self.assertEqual(len(self.store.items), 1)
+
+    def test_json_round_trip(self):
+        self.store.add("hello")
+        self.store.add("café\nnext line")
+        reloaded = ClipStore(self.path)
+        self.assertEqual(reloaded.items, self.store.items)
+        self.assertEqual(reloaded.items[0]["text"], "café\nnext line")
+
+    def test_clear_removes_saved_items(self):
+        self.store.add("keep")
+        self.store.clear()
+        self.assertEqual(ClipStore(self.path).items, [])
+
+    def test_choosing_an_older_clip_moves_it_to_the_top(self):
+        self.store.add("oldest")
+        self.store.add("middle")
+        self.store.add("newest")
+        chosen = next(item for item in self.store.items if item["text"] == "oldest")
+        self.store.promote(chosen)
+        self.assertEqual([item["text"] for item in self.store.items], ["oldest", "newest", "middle"])
+        self.assertEqual(self.store.items[0]["created"], 4)
+        reloaded = ClipStore(self.path)
+        self.assertEqual(reloaded.items[0]["text"], "oldest")
+
+    def test_screenshot_is_stored_and_deduped(self):
+        image = Image.new("RGB", (24, 12), (12, 80, 200))
+        self.assertEqual(self.store.add_image(image), NEW)
+        self.assertEqual(self.store.items[0]["kind"], "image")
+        self.assertEqual(self.store.items[0]["width"], 24)
+        saved = self.store.resolve(self.store.items[0])
+        self.assertIsNotNone(saved)
+        assert saved is not None
+        self.assertTrue(saved.exists())
+        self.assertEqual(self.store.add_image(image), DUPLICATE)
+        self.assertEqual(len(self.store.items), 1)
+        reloaded = ClipStore(self.path)
+        self.assertEqual(reloaded.items[0]["hash"], self.store.items[0]["hash"])
+        self.assertIsNotNone(reloaded.resolve(reloaded.items[0]))
+
+
+if __name__ == "__main__":
+    unittest.main()
