@@ -31,6 +31,7 @@ WM_DESTROY = 0x0002
 WM_CLIPBOARDUPDATE = 0x031D
 WM_HOTKEY = 0x0312
 WM_REBIND_HOTKEY = 0x8000 + 1
+WM_SETTINGCHANGE = 0x001A
 
 MOD_ALT = 0x0001
 MOD_SHIFT = 0x0004
@@ -808,20 +809,43 @@ class ClipboardListener:
                 return image_payload(image)
             return None
 
-    def focus_and_paste(self, hwnd: int) -> bool:
+    def focus_and_paste(self, hwnd: int, callback=None):
+        """Focus *hwnd* and send Ctrl+V.
+
+        When *callback* is provided the retry loop runs on a background
+        thread and callback(True/False) is called when done, so the UI is
+        never blocked.  When called without a callback (e.g. from tests or
+        a worker thread) the method blocks and returns a bool."""
         if not hwnd:
+            if callback:
+                callback(False)
+                return None
             return False
-        focused = False
-        for _ in range(8):
-            self._focus(hwnd)
-            time.sleep(0.04)
-            if foreground_hwnd() == hwnd:
-                focused = True
-                break
-        if not focused:
-            return False
-        send_ctrl_v()
-        return True
+
+        def _run() -> bool:
+            focused = False
+            for _ in range(8):
+                self._focus(hwnd)
+                time.sleep(0.04)
+                if foreground_hwnd() == hwnd:
+                    focused = True
+                    break
+            if focused:
+                send_ctrl_v()
+            return focused
+
+        if callback is not None:
+            def _thread_run() -> None:
+                result = _run()
+                try:
+                    callback(result)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_thread_run, name="cliphistory-paste", daemon=True).start()
+            return None
+        else:
+            return _run()
 
     def _focus(self, hwnd: int) -> None:
         target = _hwnd(hwnd)
@@ -944,6 +968,17 @@ class ClipboardListener:
                 return 0
             if msg == WM_REBIND_HOTKEY:
                 self._register_hotkey(hwnd, announce=True)
+                return 0
+            if msg == WM_SETTINGCHANGE:
+                # ImmersiveColorSet is sent when the user changes light/dark
+                # mode or accent colour.  Forward a notification so the app
+                # can retheme without polling the registry.
+                try:
+                    param = ctypes.wstring_at(lparam) if lparam else ""
+                except Exception:
+                    param = ""
+                if param in ("ImmersiveColorSet", "") or wparam == 0:
+                    self.events.put(("theme-changed", None))
                 return 0
             if msg == WM_CLOSE:
                 self._teardown(hwnd)

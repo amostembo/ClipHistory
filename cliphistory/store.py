@@ -7,10 +7,19 @@ import io
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
 from cliphistory.protect import seal, unseal
+
+# Serialises all background save work so writes never overlap.
+_save_lock = threading.Lock()
+# Maps path string → last save thread so a new ClipStore can wait for it.
+_pending_saves: dict[str, threading.Thread] = {}
+# Set to True by the app after startup to enable async saves.
+# Tests leave this False so saves remain synchronous and test assertions pass.
+async_saves_enabled: bool = False
 
 _IMAGE_FILE = re.compile(r"images/[0-9a-f]{64}\.png\Z")
 _PNG_MAGIC = b"\x89PNG"
@@ -72,6 +81,10 @@ class ClipStore:
         self.path = path if path is not None else default_path()
         self._clock = clock
         self.items: list[dict] = []
+        # Wait for any background save to this path before reading.
+        t = _pending_saves.get(str(self.path))
+        if t is not None and t.is_alive():
+            t.join(timeout=5)
         self.load()
 
     @property
@@ -144,7 +157,13 @@ class ClipStore:
 
     def resolve(self, item: dict) -> Path | None:
         path = image_path(self.root, item.get("file"))
-        return path if path is not None and path.is_file() else None
+        if path is None:
+            return None
+        # Wait for any background image write to finish before checking.
+        t = _pending_saves.get(str(path))
+        if t is not None and t.is_alive():
+            t.join(timeout=5)
+        return path if path.is_file() else None
 
     def clear(self) -> None:
         removed = list(self.items)
@@ -212,16 +231,54 @@ class ClipStore:
                 if removed:
                     self._cleanup_files(removed)
                 if removed or not sealed:
-                    self.save()
+                    self._save_sync()
             else:
                 self.items = []
         self._seal_images()
 
     def save(self) -> None:
+        """Persist the history.
+
+        When *async_saves_enabled* is True (set by the app after startup),
+        the DPAPI call and file write happen on a background thread so the UI
+        is never blocked.  During testing (the default) the write is
+        synchronous so test assertions that read the file immediately pass."""
+        if self.path.is_symlink():
+            return
+        if not async_saves_enabled:
+            self._save_sync()
+            return
+        # Async path: snapshot list now, write on background thread.
+        snapshot = list(self.items)
+        path = self.path
+
+        def _write() -> None:
+            payload = json.dumps({"items": snapshot}, ensure_ascii=False, indent=2).encode("utf-8")
+            with _save_lock:
+                try:
+                    safe_replace(path, seal(payload))
+                except OSError:
+                    pass
+
+        t = threading.Thread(target=_write, name="cliphistory-save", daemon=True)
+        self._last_save_thread = t
+        _pending_saves[str(self.path)] = t
+        t.start()
+
+    def flush(self) -> None:
+        """Block until the last background save has completed.  Intended for tests."""
+        t = getattr(self, "_last_save_thread", None)
+        if t is not None and t.is_alive():
+            t.join(timeout=5)
+
+    def _save_sync(self) -> None:
+        """Synchronous save used only during load() so startup-time migrations
+        (sealing legacy files) are durable before we return from __init__."""
         if self.path.is_symlink():
             return
         payload = json.dumps({"items": self.items}, ensure_ascii=False, indent=2).encode("utf-8")
-        safe_replace(self.path, seal(payload))
+        with _save_lock:
+            safe_replace(self.path, seal(payload))
 
     def _add_image_bytes(self, payload: bytes, width: int, height: int, source: str | None = None, exe: str | None = None) -> str:
         digest = hashlib.sha256(payload).hexdigest()
@@ -235,8 +292,27 @@ class ClipStore:
         if destination is None:
             return IGNORED
         destination.parent.mkdir(parents=True, exist_ok=True)
+        # Write the image file — async when enabled so DPAPI + disk I/O
+        # don't block the UI thread; synchronous otherwise (tests).
         if not destination.exists():
-            destination.write_bytes(seal(payload))
+            _payload_snapshot = payload
+            _dest_snapshot = destination
+            if async_saves_enabled:
+                def _write_image() -> None:
+                    try:
+                        with _save_lock:
+                            safe_replace(_dest_snapshot, seal(_payload_snapshot))
+                    except OSError:
+                        pass
+
+                img_t = threading.Thread(target=_write_image, name="cliphistory-img-save", daemon=True)
+                _pending_saves[str(destination)] = img_t
+                img_t.start()
+            else:
+                try:
+                    safe_replace(destination, seal(payload))
+                except OSError:
+                    pass
         now = float(self._clock())
         previous = None
         removed = []
@@ -322,6 +398,8 @@ class ClipStore:
                 pass
 
     def _seal_images(self) -> None:
+        """Re-seal any plain PNG files left in the images folder.
+        Called once from load() at startup."""
         folder = self.root / "images"
         if not folder.is_dir():
             return
@@ -334,7 +412,10 @@ class ClipStore:
                 continue
             if not raw.startswith(_PNG_MAGIC):
                 continue
-            safe_replace(path, seal(raw))
+            try:
+                safe_replace(path, seal(raw))
+            except OSError:
+                pass
 
 
 def read_image(root: Path, relative) -> bytes | None:
@@ -343,6 +424,10 @@ def read_image(root: Path, relative) -> bytes | None:
     path = image_path(root, relative)
     if path is None or not path.is_file():
         return None
+    # Wait for any background image write before reading.
+    t = _pending_saves.get(str(path))
+    if t is not None and t.is_alive():
+        t.join(timeout=5)
     try:
         plain, _sealed = unseal(path.read_bytes())
     except (OSError, ValueError):

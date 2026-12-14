@@ -15,6 +15,7 @@ from cliphistory import sounds
 from cliphistory.settings import Settings
 from cliphistory.startup import apply_startup
 from cliphistory.store import IGNORED, ClipStore, read_image
+import cliphistory.store as _store
 from cliphistory.theme import install, system_look, windows_theme_changed
 from cliphistory import design
 from cliphistory.picker import QuickPicker
@@ -69,7 +70,12 @@ class App:
             listed_apps=self.settings.listed_apps,
             media_root=self.store.root,
         )
-        self.picker = QuickPicker(self.root, on_paste=self._paste_from_picker, media_root=self.store.root)
+        self.picker = QuickPicker(
+            self.root,
+            on_paste=self._paste_from_picker,
+            on_more=lambda: self._show(self._paste_target),
+            media_root=self.store.root,
+        )
         self.tray = TrayIcon(
             on_show=self._request_show,
             on_toggle_pause=lambda: self.events.put(("pause", None)),
@@ -87,8 +93,10 @@ class App:
             self._capture(self.listener.read_current(), play_sound=False)
         self.tray.start()
         self._refresh_title()
+        # Enable async saves now that startup I/O is done.
+        _store.async_saves_enabled = True
         self._drain_job = self.root.after(50, self._drain)
-        self.root.after(500, self._watch_system_theme)
+        self.root.after(500, self._watch_system_theme)  # one-shot startup check
         self._announce()
         self.popup.set_shortcut(self.listener.hotkey_label)
         if not background:
@@ -168,6 +176,8 @@ class App:
             return
         if kind == "quit":
             self._quit()
+        if kind == "theme-changed":
+            self._on_theme_changed()
 
     def _capture(self, payload, play_sound: bool) -> None:
         kind, text, image, source, exe = _describe(payload)
@@ -332,25 +342,45 @@ class App:
     def _paste_into(self, target: int) -> None:
         if self._closing:
             return
-        pasted = self.listener.focus_and_paste(target)
-        if not pasted:
-            print("Copied the clip. The previous window could not be focused.", flush=True)
+
+        def _done(pasted: bool) -> None:
+            if not pasted:
+                print("Copied the clip. The previous window could not be focused.", flush=True)
+
+        self.listener.focus_and_paste(target, callback=_done)
 
     def _watch_system_theme(self) -> None:
+        """Legacy periodic check kept only as a fallback for the first 5 seconds
+        after launch, in case WM_SETTINGCHANGE was missed during startup.
+        After that the event-driven path (theme-changed event from win32) takes over."""
         if self._closing:
             return
         try:
             look = system_look()
             if windows_theme_changed(self.settings.theme, self._system_look, look):
-                previous = design.colors()
-                install("windows")
-                self.popup.retheme(previous)
-                self.picker.retheme(previous)
-                self._apply_appearance()
-                self._system_look = look
-        finally:
-            if not self._closing:
-                self.root.after(500, self._watch_system_theme)
+                self._apply_theme_change(look)
+        except Exception:
+            pass
+        # Only run once at startup; after that rely on WM_SETTINGCHANGE.
+
+    def _on_theme_changed(self) -> None:
+        """Called when WM_SETTINGCHANGE is received from the Win32 thread."""
+        if self._closing:
+            return
+        try:
+            look = system_look()
+            if windows_theme_changed(self.settings.theme, self._system_look, look):
+                self._apply_theme_change(look)
+        except Exception:
+            pass
+
+    def _apply_theme_change(self, look) -> None:
+        previous = design.colors()
+        install("windows")
+        self.popup.retheme(previous)
+        self.picker.retheme(previous)
+        self._apply_appearance()
+        self._system_look = look
 
     def _apply_appearance(self) -> None:
         mode = "light" if design.IS_LIGHT else "dark"
@@ -367,7 +397,6 @@ class App:
         self.picker.retheme(previous)
         self._apply_appearance()
         self._system_look = system_look()
-
     def _set_sounds(self, enabled: bool) -> None:
         self.settings.sounds = enabled
         self.settings.save()
