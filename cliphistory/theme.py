@@ -75,9 +75,21 @@ def resolved(choice: str) -> str:
 
 
 def system_look() -> tuple[str, str]:
-    """Windows app theme and accent color, so the app can follow a live change."""
+    """Windows app theme and accent color, so the app can follow a live change.
+    
+    Results are cached for 200 ms so back-to-back calls (e.g. from the
+    startup check and from a quick WM_SETTINGCHANGE) don't re-open the
+    registry unnecessarily."""
+    import time as _time
+    now = _time.monotonic()
+    cached = _system_look_cache.get("v")
+    if cached is not None and now - cached[0] < 0.2:
+        return cached[1]
+    result = resolved("windows"), windows_accent()
+    _system_look_cache["v"] = (now, result)
+    return result
 
-    return resolved("windows"), windows_accent()
+_system_look_cache: dict = {}
 
 
 def windows_theme_changed(choice: str, previous: tuple[str, str], current: tuple[str, str]) -> bool:

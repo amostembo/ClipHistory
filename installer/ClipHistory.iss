@@ -1,7 +1,7 @@
 ; ClipHistory setup. Per-user by default, with an option to install for everyone.
 
 #define MyAppName "ClipHistory"
-#define MyAppVersion "0.1.4"
+#define MyAppVersion "0.1.5"
 #define MyAppPublisher "Amos Tembo"
 #define MyAppURL "https://github.com/amostembo/ClipHistory"
 #define MyAppExeName "ClipHistory.exe"

@@ -20,12 +20,18 @@ from cliphistory.design import (
     SURFACE,
     TEXT,
     TRACK,
+    ClipRow,
+    SearchBar,
     brand,
     circle_button,
     clip_subtitle,
+    filter_clips,
     icon,
     mount_clip_row,
     preview_line,
+    reveal_row,
+    searchable,
+    sync_clip_rows,
     _open_image,
 )
 from cliphistory.win32 import app_label, parse_hotkey, use_dark_titlebar
@@ -68,13 +74,6 @@ def _toggle_bitmap(amount: float, knob_x: float, plate: str | None = None) -> Im
     return image
 
 
-def searchable(item: dict) -> str:
-    source = item.get("source") or ""
-    if item.get("kind") == "image":
-        return f"screenshot image {item.get('width', 0)}x{item.get('height', 0)} {source}"
-    return f"{item.get('text') or ''} {source}"
-
-
 class Toggle(ctk.CTkFrame):
     """Pill track with a full circle that slides between off and on."""
 
@@ -91,6 +90,7 @@ class Toggle(ctk.CTkFrame):
         self._on = False
         self._job = None
         self._photo = None
+        self._render_key = None
         self._x = float(self._pad)
         self._target = self._x
         self._face = ctk.CTkLabel(self, text="", width=self._track_w, height=self._track_h, fg_color=design.PANEL)
@@ -162,8 +162,12 @@ class Toggle(ctk.CTkFrame):
         plate = self._plate()
         self.configure(fg_color=plate)
         self._face.configure(fg_color=plate)
-        image = _toggle_bitmap(amount, self._x, plate)
-        self._photo = ctk.CTkImage(light_image=image, dark_image=image, size=(self._track_w, self._track_h))
+        # Only create a new PIL image when the values have actually changed.
+        key = (round(self._x * 10), plate)
+        if key != getattr(self, "_render_key", None):
+            self._render_key = key
+            image = _toggle_bitmap(amount, self._x, plate)
+            self._photo = ctk.CTkImage(light_image=image, dark_image=image, size=(self._track_w, self._track_h))
         self._face.configure(image=self._photo)
 
 
@@ -225,8 +229,10 @@ class HistoryPopup:
         self._paused = False
         self._items: list[dict] = []
         self._filtered: list[dict] = []
-        self._rows: list[ctk.CTkFrame] = []
+        self._pool: list[ClipRow] = []
+        self._rows: list[ClipRow] = []
         self._photos: list[ctk.CTkImage] = []
+        self._empty_label = None
         self._selected = 0
         self._shown = False
         self._placed = False
@@ -249,6 +255,9 @@ class HistoryPopup:
         self.root.protocol("WM_DELETE_WINDOW", self.hide)
         if getattr(self, "stage", None) is not None:
             self.stage.destroy()
+        self._pool = []
+        self._rows = []
+        self._empty_label = None
 
         self.stage = tk.Canvas(self.root, highlightthickness=0, bd=0, bg=PANEL)
         self.stage.grid(row=0, column=0, sticky="nsew")
@@ -270,7 +279,11 @@ class HistoryPopup:
         design.repaint(self.root, previous)
         self.stage.configure(bg=design.PANEL)
         self._repaint_switches(self.root)
-        self._rebuild()
+        for row in self._pool:
+            row.retheme()
+        if self._empty_label is not None:
+            self._empty_label.configure(fg=design.MUTED, bg=design.PANEL)
+        self._rebuild(force=True)
         if self._shown:
             use_dark_titlebar(int(self.root.winfo_id()), not design.IS_LIGHT)
 
@@ -302,47 +315,17 @@ class HistoryPopup:
         self.settings_button = circle_button(header, "settings", self._open_settings, size=28, glyph=16, tip="Settings")
         self.settings_button.grid(row=0, column=2, sticky="e")
 
-        pill = ctk.CTkFrame(page, fg_color=SEARCH, corner_radius=18, height=36)
-        pill.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 8))
-        pill.grid_propagate(False)
-        pill.grid_columnconfigure(1, weight=1)
-        pill.grid_rowconfigure(0, minsize=36)
-        search_icon = ctk.CTkLabel(
-            pill,
-            text="",
-            image=icon("search", 16, MUTED),
-            fg_color="transparent",
-            cursor="xterm",
+        self._search_bar = SearchBar(
+            page,
+            on_change=self._on_search,
+            on_key=self._on_key,
+            on_clear=self._clear_query,
+            height=36,
         )
-        search_icon._clip_icon = ("search", 16, MUTED)
-        search_icon.grid(row=0, column=0, padx=(12, 2))
-        search_icon.bind("<Button-1>", lambda _event: self._focus_search())
-        self.search = ctk.CTkEntry(
-            pill,
-            placeholder_text="Search",
-            placeholder_text_color=MUTED,
-            height=32,
-            corner_radius=0,
-            border_width=0,
-            fg_color=SEARCH,
-            text_color=TEXT,
-            font=ctk.CTkFont(family="Segoe UI", size=13),
-        )
-        self.search.grid(row=0, column=1, sticky="ew", padx=(0, 4))
-        self._clear_search = ctk.CTkLabel(
-            pill,
-            text="",
-            image=icon("x", 14, MUTED),
-            fg_color="transparent",
-            cursor="hand2",
-        )
-        self._clear_search._clip_icon = ("x", 14, MUTED)
-        self._clear_search.grid(row=0, column=2, padx=(0, 12))
-        self._clear_search.grid_remove()
-        self._clear_search.bind("<Button-1>", lambda _event: self._clear_query())
-        self.search.bind("<KeyRelease>", self._on_search)
+        self._search_bar.grid(row=1, column=0, sticky="ew", padx=16, pady=(10, 8))
+        self.search = self._search_bar.entry
+        self._clear_search = self._search_bar.clear_button
         for key in ("<Escape>", "<Down>", "<Up>", "<Return>"):
-            self.search.bind(key, self._on_key)
             self.root.bind(key, self._on_key)
 
         body = ctk.CTkFrame(page, fg_color=PANEL)
@@ -832,16 +815,13 @@ class HistoryPopup:
         self.hint.configure(text=text)
 
     def _clear_query(self) -> None:
-        self.search.delete(0, "end")
+        self._search_bar.reset()
         self._selected = 0
         self._rebuild()
-        self.search.focus_set()
+        self._search_bar.focus_entry()
 
     def _sync_clear(self) -> None:
-        if self.search.get().strip():
-            self._clear_search.grid()
-        else:
-            self._clear_search.grid_remove()
+        self._search_bar.sync_clear()
 
     def set_startup(self, enabled: bool) -> None:
         if enabled:
@@ -939,12 +919,10 @@ class HistoryPopup:
 
             sounds.play(sounds.LIGHT)
 
-    def _on_search(self, event) -> None:
-        if event.keysym in {"Up", "Down", "Return", "Escape", "Shift_L", "Shift_R", "Control_L", "Control_R"}:
-            return
+    def _on_search(self, _event=None) -> None:
         self._selected = 0
         self._rebuild()
-        self.search.focus_set()
+        self._search_bar.focus_entry()
 
     def _on_key(self, event):
         if self._capturing_keys:
@@ -980,12 +958,9 @@ class HistoryPopup:
         index = max(0, min(self._selected, len(self._filtered) - 1))
         self.on_paste(self._filtered[index])
 
-    def _rebuild(self) -> None:
+    def _rebuild(self, force: bool = False) -> None:
         query = self.search.get().casefold().strip()
-        if query:
-            self._filtered = [item for item in self._items if query in searchable(item).casefold()]
-        else:
-            self._filtered = list(self._items)
+        self._filtered = filter_clips(self._items, query)
         self._sync_clear()
         self._refresh_hint()
         if self._filtered:
@@ -998,37 +973,51 @@ class HistoryPopup:
             except Exception:
                 pass
             self._copied_job = None
-        for child in self.scroll.winfo_children():
-            child.destroy()
-        self._rows = []
-        self._photos = []
         if not self._filtered:
+            for row in self._pool:
+                if row.winfo_ismapped():
+                    row.pack_forget()
+            self._rows = []
             message = "No matches" if query else "Nothing copied yet"
-            ctk.CTkLabel(
-                self.scroll,
-                text=message,
-                text_color=MUTED,
-                font=ctk.CTkFont(family="Segoe UI", size=14),
-            ).pack(anchor="w", padx=10, pady=16)
+            if self._empty_label is None:
+                self._empty_label = tk.Label(
+                    self.scroll,
+                    text=message,
+                    fg=design.MUTED,
+                    bg=design.PANEL,
+                    font=("Segoe UI", 11),
+                    bd=0,
+                    highlightthickness=0,
+                )
+            else:
+                self._empty_label.configure(text=message, fg=design.MUTED, bg=design.PANEL)
+            if not self._empty_label.winfo_ismapped():
+                self._empty_label.pack(anchor="w", padx=10, pady=16)
             return
-        for index, item in enumerate(self._filtered):
-            row = mount_clip_row(
-                self.scroll,
-                item,
-                self._photos,
-                self.media_root,
-                on_press=lambda _event, i=index: self._choose(i),
-                on_copy=lambda i=index: self._copy_index(i),
-                on_paste=lambda i=index: self._paste_index(i),
-                on_pin=lambda i=index: self._pin_index(i),
-                on_menu=lambda i=index: self._open_row_menu(i),
-                on_enter=lambda _event, i=index: self._hover(i, True),
-                on_leave=lambda _event, i=index: self._hover(i, False),
-                on_double=lambda _event, i=index: self._paste_index(i),
-                title_limit=36,
-            )
-            self._rows.append(row)
+        if self._empty_label is not None and self._empty_label.winfo_ismapped():
+            self._empty_label.pack_forget()
+        self._rows = sync_clip_rows(
+            self._pool,
+            self._filtered,
+            self.media_root,
+            make_row=self._make_row,
+            title_limit=36,
+            force=force,
+        )
         self._style_rows()
+
+    def _make_row(self, index: int) -> ClipRow:
+        return ClipRow(
+            self.scroll,
+            on_press=lambda _event, i=index: self._choose(i),
+            on_copy=lambda i=index: self._copy_index(i),
+            on_paste=lambda i=index: self._paste_index(i),
+            on_pin=lambda i=index: self._pin_index(i),
+            on_menu=lambda i=index: self._open_row_menu(i),
+            on_enter=lambda _event, i=index: self._hover(i, True),
+            on_leave=lambda _event, i=index: self._hover(i, False),
+            on_double=lambda _event, i=index: self._paste_index(i),
+        )
 
     def _choose(self, index: int) -> None:
         self._selected = index
@@ -1128,9 +1117,11 @@ class HistoryPopup:
                 pass
             self._restore_copy_icons()
         if 0 <= index < len(self._rows):
-            label = getattr(getattr(self._rows[index], "copy_button", None), "icon_label", None)
-            if label is not None:
-                label.configure(image=icon("check", 15))
+            button = getattr(self._rows[index], "copy_button", None)
+            if hasattr(button, "set_state"):
+                button.set_state(icon_name="check")
+            elif button is not None and getattr(button, "icon_label", None) is not None:
+                button.icon_label.configure(image=icon("check", 15))
         self._status = "Copied"
         self.hint.configure(text="Copied")
         self._copied_job = self.root.after(1400, self._restore_copy_icons)
@@ -1140,9 +1131,11 @@ class HistoryPopup:
         if self._status == "Copied":
             self._status = ""
         for row in self._rows:
-            label = getattr(getattr(row, "copy_button", None), "icon_label", None)
-            if label is not None:
-                label.configure(image=icon("copy", 15))
+            button = getattr(row, "copy_button", None)
+            if hasattr(button, "set_state"):
+                button.set_state(icon_name="copy")
+            elif button is not None and getattr(button, "icon_label", None) is not None:
+                button.icon_label.configure(image=icon("copy", 15))
         self._refresh_hint()
 
     def _hover(self, index: int, entering: bool) -> None:
@@ -1210,12 +1203,4 @@ class HistoryPopup:
             row.configure(fg_color=SELECTED if index == self._selected else PANEL)
 
     def _reveal_selection(self) -> None:
-        if not self._rows:
-            return
-        try:
-            canvas = self.scroll._parent_canvas
-        except AttributeError:
-            return
-        canvas.update_idletasks()
-        span = max(1, len(self._rows) - 1)
-        canvas.yview_moveto(self._selected / span)
+        reveal_row(self.scroll, self._rows, self._selected)
